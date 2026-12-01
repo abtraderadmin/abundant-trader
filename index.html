@@ -3537,7 +3537,6 @@ function recalcO(){
   const commission = gv('o-commission');
   const stopPrice  = gv('o-stop');
   const t1Under    = gv('o-t1');
-  const avgMove    = gv('o-avg-move');
   const expiry     = gs('o-expiry');
   const exitPrice  = gv('o-exit');
   const exitComm   = gv('o-commission-actual');
@@ -4015,13 +4014,15 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
   // what it realised is stated under the ribbon rather than quietly dropped.
   const onLive=t=>!atAcctClosed(t.account);
   const closedFut=real.filter(t=>t.module==='futures'&&onLive(t));
-  const futNet=closedFut.reduce((s,t)=>s+t.netPL,0);
+  // futNet and cashNet were computed here with the right filter and never
+  // read, while the rings recomputed their own figures without it. Two
+  // answers in one function, one of them invisible, is how the closed-account
+  // bug stayed hidden. onLive above is the single filter now.
   // What the evals are doing, kept separate so it can be shown without being
   // added to anything real.
   const closedEval=closed.filter(t=>acctNature(t)==='eval'&&!atAcctClosed(t.account));
   const evalNet=closedEval.reduce((s,t)=>s+t.netPL,0);
   const closedCash=real.filter(t=>t.module!=='futures');
-  const cashNet=closedCash.reduce((s,t)=>s+t.netPL,0);
   // Build per-account goal entries
   const evalNames=(state.settings.evalAccounts||[]).filter(n=>n.trim()&&!atAcctClosed(n));
   const paNames=(state.settings.paAccounts||[]).filter(n=>n.trim()&&!atAcctClosed(n));
@@ -4491,6 +4492,12 @@ function renderPerf(){
   if(natF!=='all')filtered=filtered.filter(t=>tradeMatchesNature(t,natF));
   if(dirF!=='all')filtered=filtered.filter(t=>tradeMatchesDir(t,dirF));
 
+  // Declared before the filter bar below reads it. It used to sit 36 lines
+  // further down: with the CASH chip off the `||` short-circuited and the
+  // reference was never evaluated, so this only threw once CASH was on --
+  // and then it threw before anything rendered, blanking the whole screen.
+  const priorPLMapP=state.settings.accountPriorPL||{};
+
   // Filter bar
   const liveAccts=allAcctNames.filter(n=>!atAcctClosed(n));
   const deadAccts=allAcctNames.filter(n=>atAcctClosed(n)
@@ -4530,7 +4537,7 @@ function renderPerf(){
   html+=equityChart(filtered);
 
   // Prior period map — used for Overall and By Account totals
-  const priorPLMapP=state.settings.accountPriorPL||{};
+
 
   // Stats label
   const label=acctF!=='all'?acctF:modF!=='all'?(modF.charAt(0).toUpperCase()+modF.slice(1)+' Module'):'Overall';
@@ -6313,7 +6320,7 @@ function renderTransactionJournal(){
           ${day.commission>0?`<span style="font-size:10px;color:var(--fg3)">comm: -$${day.commission.toFixed(2)}</span>`:''}
         </div>
         <div style="display:flex;align-items:center;gap:8px">
-          <span style="font-size:14px;font-weight:700;color:${border}">${day.netPnl>=0?'+':''}\$${day.netPnl.toFixed(2)}</span>
+          <span style="font-size:14px;font-weight:700;color:${border}">${day.netPnl>=0?'+':''}${$(day.netPnl)}</span>
           <span style="font-size:10px;color:var(--fg3)">▼</span>
         </div>
       </div>
@@ -7693,7 +7700,7 @@ function ringCard(acctName,dayGoals){
   const lastDay=txn&&txn.days&&txn.days.length
     ?txn.days.map(d=>d.date).sort().slice(-1)[0]:'';
   const pnlLine=todayPnl!=null
-    ?`<div style="font-size:14px;font-weight:800;color:${todayPnl>=0?'#14b8a6':'#ef4444'}">${todayPnl>=0?'+':''}\$${todayPnl.toFixed(2)}</div>`
+    ?`<div style="font-size:14px;font-weight:800;color:${todayPnl>=0?'#14b8a6':'#ef4444'}">${todayPnl>=0?'+':''}${$(todayPnl)}</div>`
       +`<div style="font-size:8px;color:var(--fg3);letter-spacing:.06em">TODAY</div>`
     :`<div style="font-size:11px;color:var(--fg3)">No trades today</div>`
       +(lastDay?`<div style="font-size:8px;color:var(--fg3)">last: ${lastDay}</div>`:'');
@@ -7787,7 +7794,6 @@ async function showStockDetail(acctName,idx){
   const oneThirdShares=Math.floor(p.qty/3);
   const oneThirdVal=oneThirdShares*cur;
   const twoThirdShares=Math.floor(p.qty*2/3);
-  const twoThirdVal=twoThirdShares*cur;
   const riskRating=gainPct>=200?'🟢 Major winner — take 1/3 profit now, trail the rest':
     gainPct>=100?'🟢 Strong winner — consider taking 1/3 profit':
     gainPct>=50?'🟡 Solid gain — trail stop, protect capital':
@@ -15888,7 +15894,8 @@ const AT_FIRM_RULES={
 function atFirmRules(firm){
   return AT_FIRM_RULES[String(firm||'').trim()]||AT_FIRM_RULES['Apex'];
 }
-const EVAL_LOCK_OVER_START=100;
+// The lock offset is per firm (AT_FIRM_RULES[...].lockAtStartPlus) and read
+// at the point of use. A loose constant beside it read like the authority.
 
 function evalEval(acct){
   const c=apexCfg(acct);
