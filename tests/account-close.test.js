@@ -82,11 +82,16 @@ t('the section is collapsed by default and says how many',()=>{
   const html=(w.document.getElementById('apex-panel')||{}).innerHTML||'';
   assert(/show ▾/.test(html),'not collapsed on first render');
   assert(/apexToggleShut\(\)/.test(html),'no way to open it');
-  // the header carries the count and the combined final figure
+  // The header carries the COUNT and nothing else. It used to carry the
+  // combined final P/L as well, and that was wrong: a blown funded account's
+  // money is gone, and a figure sitting in a header reads as a total no matter
+  // what the copy underneath it says. The per-account final stays inside the
+  // expanded panel, where it is a record of what happened.
   const hdr=(html.match(/Closed accounts[\s\S]{0,420}?show ▾/)||[''])[0];
   assert(/>1</.test(hdr),'count missing from the header');
-  assert(/-3,?028/.test(hdr.replace(/<[^>]+>/g,' ')),'combined final P/L missing: '+
-    hdr.replace(/<[^>]+>/g,' ').slice(0,160));
+  const plain=hdr.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
+  assert(!/-?[\d,]+\.\d\d/.test(plain),
+    'the collapsed header must carry no money figure: '+plain);
 });
 t('clicking opens it, and the choice sticks',()=>{
   w.apexToggleShut();

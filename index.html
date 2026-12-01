@@ -6344,6 +6344,10 @@ function populateTxnAccountSelect(){
 }
 
 function renderTransactionJournal(){
+  // NOTE: an IIFE further down replaces window.renderTransactionJournal with a
+  // wrapper that chooses between sessions and fills. This body only runs as that
+  // wrapper's fills fallback, so anything that must happen on every render
+  // belongs in the wrapper, not here.
   if(!state.transactionHistory)state.transactionHistory={};
   const sel=document.getElementById('txn-acct-select');
   const acctName=sel?sel.value:'';
@@ -13434,6 +13438,8 @@ function spyGLAcctChange(){
   const t=document.getElementById('cfg-gl-acct-other');
   if(t)t.style.display=(sel&&sel.value==='__other__')?'':'none';
   spyGLPreview();
+  // This selector feeds spySessAcct too.
+  try{if(typeof spySessRender==='function')spySessRender();}catch(e){}
 }
 
 function spyGLPreview(){
@@ -13678,7 +13684,13 @@ function spySessDays(acct){
   }
   // Showing every session is wrong in a small way. Showing nothing, with no
   // explanation, is wrong in the way that wastes an evening — so never do that.
-  if(!rs.length)rs=all;
+  // Record WHETHER that fallback happened. The caller used to infer it by
+  // comparing day counts against the unfiltered set, which collides the moment
+  // one account holds every date there is: the Joint account has 18 of the 18
+  // distinct sessions, so its correctly filtered total was labelled "across
+  // every account".
+  var fellBack=false;
+  if(!rs.length){rs=all;fellBack=(a!=='');}
   const d={};
   rs.forEach(t=>{
     const k=t.date; if(!k)return;
@@ -13687,11 +13699,14 @@ function spySessDays(acct){
     d[k].qty+=Math.abs(parseFloat(t.qty)||0);
     String(t.symbol||'').split('/').forEach(s=>{if(s)d[k].syms[s]=1;});
   });
-  return Object.keys(d).sort().map(k=>{
+  var out=Object.keys(d).sort().map(k=>{
     d[k].net=parseFloat(d[k].net.toFixed(2));
     d[k].sym=Object.keys(d[k].syms).sort().join('/');
     return d[k];
   });
+  // Carried on the array so every existing caller keeps working unchanged.
+  out.fellBack=fellBack;
+  return out;
 }
 // Best effort only — the fills store's shape is not guaranteed, so a day it
 // cannot read is simply not claimed as missing.
@@ -13703,8 +13718,26 @@ function spySessFillDates(acct){
       const dt=r.date||r.tradeDate||r.day;
       const ac=r.account==null?null:String(r.account).trim();
       if(dt&&(!acct||ac==null||ac===String(acct).trim()))out[String(dt).slice(0,10)]=1; }); };
+  // transactionHistory is keyed by account name and each entry is
+  // {days:[...]}, not a bare array -- walk() bailed on every one of them, so
+  // this returned {} even with fills imported. That silently disabled both the
+  // per-row "not in the list below" flag and the gap warning that totals what
+  // the journal is short by.
+  const feed=v=>{
+    if(Array.isArray(v))walk(v);
+    else if(v&&typeof v==='object'){
+      if(Array.isArray(v.days))walk(v.days);
+      if(Array.isArray(v.rows))walk(v.rows);
+      if(Array.isArray(v.transactions))walk(v.transactions);
+    }
+  };
   if(Array.isArray(th))walk(th);
-  else if(th&&typeof th==='object')Object.keys(th).forEach(k=>walk(th[k]));
+  else if(th&&typeof th==='object')Object.keys(th).forEach(k=>{
+    // The key is the account name, so a store that omits it per row is still
+    // attributable.
+    if(acct&&String(k).trim()&&spySessNorm(k)!==spySessNorm(acct))return;
+    feed(th[k]);
+  });
   return out;
 }
 // Run atDiag() in the console. It reports what is actually in the page and in
@@ -13839,7 +13872,8 @@ function spySessRender(){
       +'No SPY sessions are stored yet. Import a Gains &amp; Losses export above and they will appear here.</div>';
     return;
   }
-  const filtered=spySessNorm(acct)&&days.length===spySessDays('').length;
+  // True when this really is one account's sessions, not the unfiltered set.
+  const filtered=!!(spySessNorm(acct)&&!days.fellBack);
   const net=days.reduce((s,d)=>s+d.net,0);
   const wins=days.filter(d=>d.net>0).length;
   const best=days.reduce((a,b)=>(a==null||b.net>a.net)?b:a,null);
@@ -13853,7 +13887,7 @@ function spySessRender(){
     +'<div style="font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--green);margin-bottom:4px">✓ SESSION TOTALS '
       +'<span style="font-weight:400;color:var(--fg3);letter-spacing:0">— from the broker’s Gains &amp; Losses, net of commissions</span></div>'
     +'<div style="font-size:11px;color:var(--fg3);line-height:1.6;margin-bottom:9px">'
-      +'These are the matched positions the broker reports'+((acct&&!filtered)?(' for '+acct):' across every account')+'. '
+      +'These are the matched positions the broker reports'+(filtered?(' for '+acct):' across every account')+'. '
       +'The orders journal below is built from raw fills and is a separate record.</div>'
     +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">'
       +tile('NET P&L','$'+fmt(net,2),net>=0?'var(--green)':'var(--red)')
@@ -13872,7 +13906,12 @@ function spySessRender(){
       +'<span style="font-family:var(--mono);min-width:88px;font-weight:700">'+d.date+'</span>'
       +'<span style="color:var(--blue);min-width:70px">'+(d.sym||'SPY')+'</span>'
       +'<span style="color:var(--fg3);min-width:70px">'+d.qty+' ct</span>'
-      +(fills[d.date]?'':'<span style="font-size:10px;color:var(--gold)">not in the list below</span>')
+      // Only meaningful when there IS a fills list to be missing from. With no
+      // raw transaction history imported the journal below falls back to these
+      // very sessions, so every row was flagged as missing from a list that was
+      // showing it -- the same figures presented as two records that disagree.
+      +((Object.keys(fills).length&&!fills[d.date])
+        ?'<span style="font-size:10px;color:var(--gold)">not in the list below</span>':'')
       +'<span style="margin-left:auto;font-family:var(--mono);font-weight:700;color:'+(d.net>=0?'var(--green)':'var(--red)')+'">'
         +(d.net>=0?'+':'')+'$'+fmt(d.net,2)+'</span>'
     +'</div>').join('')
@@ -14075,7 +14114,15 @@ function spyRenderFromTrades(acct){
     +tile('Best Day',(pl(best)>=0?'+':'-')+'$'+fmt(Math.abs(pl(best)),2),'var(--green)')
     +tile('Worst Day',(pl(worst)>=0?'+':'-')+'$'+fmt(Math.abs(pl(worst)),2),'var(--red)')
     +tile('Date Range',dates[0]+' to '+dates[dates.length-1],'var(--fg2)');
-  jr.innerHTML=rows.map(t=>{
+  // Say where these came from. Without raw fills this panel is showing the
+  // SAME broker sessions as the totals above it, and two panels with identical
+  // figures and different headings read as a disagreement rather than a repeat.
+  jr.innerHTML='<div style="font-size:11px;color:var(--gold);line-height:1.6;'
+    +'border:1px solid var(--border);border-left:3px solid var(--gold);border-radius:6px;'
+    +'padding:8px 11px;margin-bottom:11px">No raw transaction history imported for this '
+    +'account, so these are the same broker sessions shown above, not a second record. '
+    +'Import the CSV to get fill-by-fill detail and commissions.</div>'
+    +rows.map(t=>{
     const n=pl(t), f=parseFloat(t.feesActual)||0;
     const c=n>=0?'var(--green)':'var(--red)';
     const rid='spyrow-'+(t.id||Math.random().toString(36).slice(2));
@@ -14117,6 +14164,12 @@ function spyRenderFromTrades(acct){
     // sessions are the record; fills are only the fallback when there are none.
     let sessions=0;
     try{sessions=spyTradesForAccount(acct).length;}catch(e){}
+    // The SESSION TOTALS panel above reads this very dropdown through
+    // spySessAcct(), and nothing re-rendered it when the selection changed. It
+    // was only ever painted by three load-time timers, so it sat on whichever
+    // account happened to be selected at 800ms while the journal below moved --
+    // two panels, one selector, and the one with the headline figures stale.
+    try{if(typeof spySessRender==='function')spySessRender();}catch(e){}
     if(!sessions&&hasFills&&typeof orig==='function')return orig.apply(this,arguments);
     return spyRenderFromTrades(acct);
   };
@@ -15931,14 +15984,15 @@ function apexRender(){
     // a list that only grows would crowd out the accounts actually being
     // traded. The preference is remembered.
     var shutOpen=state.settings.apexShutOpen===true;
-    var shutPL=shut.reduce(function(n,nm){return n+(apexEval(nm).profit||0);},0);
     shutHtml='<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">'
       +'<div onclick="apexToggleShut()" style="display:flex;align-items:center;gap:9px;cursor:pointer;'
        +'font-size:11px;color:var(--fg3);padding:3px 0;margin-bottom:'+(shutOpen?'7px':'0')+'">'
         +'<span style="font-weight:700;color:var(--fg2)">Closed accounts</span>'
         +'<span style="padding:1px 7px;border-radius:9px;border:1px solid var(--border);">'+shut.length+'</span>'
-        +'<span style="font-family:var(--mono);color:'+(shutPL>=0?'var(--green)':'var(--red)')+'">'
-          +(shutPL>=0?'+':'')+fmt(shutPL,2)+'</span>'
+        // No figure here. A blown funded account's money is gone, and a summed
+        // P&L sitting in a header reads as a total whatever the copy beside it
+        // says. The per-account final stays inside, where it is a record of
+        // what happened rather than a number that looks spendable.
         +'<span style="margin-left:auto">'+(shutOpen?'hide ▴':'show ▾')+'</span>'
       +'</div>'
       +'<div'+(shutOpen?'':' hidden')+'>'
@@ -16412,13 +16466,12 @@ function evalRender(){
   var shutHtml='';
   if(shut.length){
     var open=state.settings.evalShutOpen===true;
-    var shutPL=shut.reduce(function(n,nm){return n+(evalEval(nm).profit||0);},0);
     shutHtml='<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">'
       +'<div onclick="evalToggleShut()" style="display:flex;align-items:center;gap:9px;cursor:pointer;font-size:11px;color:var(--fg3);padding:3px 0;margin-bottom:'+(open?'7px':'0')+'">'
         +'<span style="font-weight:700;color:var(--fg2)">Closed evaluations</span>'
         +'<span style="padding:1px 7px;border-radius:9px;border:1px solid var(--border)">'+shut.length+'</span>'
-        +'<span style="font-family:var(--mono);color:'+(shutPL>=0?'var(--green)':'var(--red)')+'">'
-          +(shutPL>=0?'+':'')+fmt(shutPL,2)+'</span>'
+        // No running total here either: a finished evaluation's figure is a
+        // record, not a balance, and a number in a header reads as a balance.
         +'<span style="margin-left:auto">'+(open?'hide ▴':'show ▾')+'</span>'
       +'</div>'
       +'<div'+(open?'':' hidden')+'>'
