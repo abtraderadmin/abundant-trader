@@ -577,6 +577,8 @@ body::before{
   border:1px solid var(--border)}
 .goal-closed-note strong{color:var(--gold)}
 .goal-closed-note span{display:block;color:var(--fg3);opacity:.75;font-family:var(--mono);margin-top:3px}
+.atdd-sep{font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--fg3);
+  padding:7px 11px 3px;border-top:1px solid var(--border);margin-top:4px;cursor:default}
 .goal-sep{display:flex;align-items:center;align-self:stretch;padding:0 4px;flex:0 0 auto}
 .goal-sep span{font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;
   color:var(--fg3);writing-mode:vertical-rl;text-orientation:mixed;white-space:nowrap;
@@ -4147,7 +4149,8 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
     {l:'Avg Loss',v:avgL?$(avgL):'—',c:'red'},
     {l:'Profit Factor',v:pf>0?pf.toFixed(2):'—',c:pf>=1.5?'green':pf>=1?'gold':pf>0?'red':''},
   ].map(s=>`<div class="stat-tile"><div class="stat-lbl">${s.l}</div><div class="stat-val ${s.c}">${s.v}</div></div>`).join('');
-  const allAcctNames=[...(state.settings.evalAccounts||[]),...(state.settings.paAccounts||[])].filter(n=>n.trim());
+  const allAcctNames=[...(state.settings.evalAccounts||[]),...(state.settings.paAccounts||[])]
+    .filter(n=>n.trim()&&!atAcctClosed(n));
   const priorPLMap=state.settings.accountPriorPL||{};
   const acctWithTrades=allAcctNames.filter(n=>closed.some(t=>t.account===n)||(priorPLMap[n]>0));
   // ── Paper & Sim collapsible panel ────────────────────────────
@@ -4344,6 +4347,7 @@ function renderLog(){
 function atDropdown(id,current,opts,onPick,minW){
   const cur=opts.filter(o=>String(o.v)===String(current))[0]||opts[0];
   const items=opts.map(o=>{
+    if(o.disabled)return '<div class="atdd-sep">'+o.l+'</div>';
     const sel=String(o.v)===String(current)?' sel':'';
     return '<button type="button" class="atdd-opt'+sel+'" onclick="atddPick(\''+id+'\',\''+onPick+'\',\''+encodeURIComponent(o.v)+'\')">'+o.l+'</button>';
   }).join('');
@@ -4475,14 +4479,25 @@ function renderPerf(){
   // const read before its declaration throws and blanks the whole screen.
   const dirF=state.perfFilter.dir||'all';
   const natF=state.perfFilter.nature||'all';
-  let filtered=baseClosed;
+  // A closed or blown account is finished: its P&L is history, not part of
+  // how the business is doing now, so it is out of every total on this screen
+  // by default. The one way to see it is to pick it, deliberately, from the
+  // Closed group in the account filter -- and then this screen shows that one
+  // account and nothing else.
+  const viewingClosed=acctF!=='all'&&atAcctClosed(acctF);
+  let filtered=viewingClosed?baseClosed:baseClosed.filter(t=>!atAcctClosed(t.account));
   if(acctF!=='all')filtered=filtered.filter(t=>t.account===acctF);
   if(modF!=='all')filtered=filtered.filter(t=>t.module===modF);
   if(natF!=='all')filtered=filtered.filter(t=>tradeMatchesNature(t,natF));
   if(dirF!=='all')filtered=filtered.filter(t=>tradeMatchesDir(t,dirF));
 
   // Filter bar
-  const acctList=[{v:'all',l:'All Accounts'},...allAcctNames.map(n=>({v:n,l:n}))];
+  const liveAccts=allAcctNames.filter(n=>!atAcctClosed(n));
+  const deadAccts=allAcctNames.filter(n=>atAcctClosed(n)
+    &&(baseClosed.some(t=>t.account===n)||priorPLMapP[n]));
+  const acctList=[{v:'all',l:'All Accounts'},...liveAccts.map(n=>({v:n,l:n})),
+    ...(deadAccts.length?[{v:'__sep',l:'\u2014 closed \u2014',disabled:true}]:[]),
+    ...deadAccts.map(n=>({v:n,l:n+' (closed)'}))];
   const modList=[
     {v:'all',l:'All Modules'},{v:'futures',l:'Futures'},{v:'stock',l:'Stock'},
     {v:'options',l:'Options'},{v:'spy_day',l:'SPY Day'},{v:'swing',l:'Swing'},
@@ -4576,7 +4591,8 @@ function renderPerf(){
   // while a module filter is on. It used to require nothing at all being filtered,
   // so choosing "Module: Futures" made the per-account breakdown disappear.
   if(acctF==='all'){
-    const acctsHere=allAcctNames.filter(nm=>filtered.some(t=>t.account===nm));
+    const acctsHere=allAcctNames.filter(nm=>filtered.some(t=>t.account===nm)
+      &&(viewingClosed||!atAcctClosed(nm)));
     if(acctsHere.length){
       const scope=modF==='all'?'':' · '+modF.replace('_',' ')+' only';
       html+=`<div class="section-title" style="margin:4px 0 12px">By Account<span style="font-size:11px;color:var(--fg3);font-weight:400">${scope}</span></div>`;
@@ -4789,7 +4805,7 @@ function renderPerf(){
       <div style="flex:1;min-width:100px"><div class="cfg-lbl" style="margin-bottom:4px">Account</div>
         <select id="wd-acct" class="fc" style="font-size:12px">
           <option value="">— Select —</option>
-          ${[...(state.settings.evalAccounts||[]),...(state.settings.paAccounts||[]),...(state.settings.cashAccounts||[])].filter(n=>n.trim()).map(n=>`<option value="${n}">${n}</option>`).join('')}
+          ${[...(state.settings.evalAccounts||[]),...(state.settings.paAccounts||[]),...(state.settings.cashAccounts||[])].filter(n=>n.trim()&&!atAcctClosed(n)).map(n=>`<option value="${n}">${n}</option>`).join('')}
         </select></div>
       <div style="flex:1;min-width:100px"><div class="cfg-lbl" style="margin-bottom:4px">Amount ($)</div><input type="number" id="wd-amt" class="fc" placeholder="0.00" style="font-size:12px"></div>
       <div style="flex:2;min-width:120px"><div class="cfg-lbl" style="margin-bottom:4px">Note</div><input type="text" id="wd-note" class="fc" placeholder="Optional note" style="font-size:12px"></div>
