@@ -1940,7 +1940,9 @@ body::before{
       <div class="fg" style="margin-bottom:0">
         <label class="fl" style="margin-bottom:6px">Paste alert text from your service below</label>
         <select class="fc" id="imp-service" style="margin-bottom:8px;font-size:12px">
-          <option value="acorn_wealth">📊 Acorn Wealth — full levels</option>
+          <option value="acorn_wealth">📊 Acorn Wealth — full report</option>
+          <option value="acorn_setups">📊 Acorn Wealth — daily setups note</option>
+          <option value="acorn_alerts">📊 Acorn Wealth — alerts table (JSON)</option>
           <option value="trading_indicators">⚙ Trading Indicators / Option Professor</option>
           <option value="askslim">📈 AskSlim</option>
           <option value="motley_fool">🎭 Motley Fool</option>
@@ -10872,10 +10874,26 @@ const AT_RULESETS={
 };
 const AT_SOURCES={
   analyzer     :{label:'My analysis',   ruleset:'stock'},
+  // One service, three formats. They are tagged apart so the scorecard can
+  // tell which format an idea arrived in, and share a ruleset because the
+  // rules follow the service, not the file it came in.
   acorn_wealth :{label:'Acorn Wealth',  ruleset:'stock'},
+  acorn_setups :{label:'Acorn daily setups', ruleset:'stock'},
+  acorn_alerts :{label:'Acorn alerts table', ruleset:'stock'},
   spy_system   :{label:'SPY system',    ruleset:'spy'},
   class_analysis:{label:'Class trade analysis', ruleset:'stock'},
   motley_fool  :{label:'Motley Fool',   ruleset:'stock'},
+  // Selectable in the importer but unregistered until now, so every idea from
+  // them fell through to the stock ruleset. For the two options services that
+  // is the wrong book of rules on an options trade.
+  //   trading_indicators - Option Professor; the detector matches on
+  //                        "Strangle ... Expiration", so: options.
+  //   mbg                - the halfway-strike options method: options.
+  trading_indicators:{label:'Option Professor', ruleset:'options'},
+  mbg          :{label:'MBG',           ruleset:'options'},
+  askslim      :{label:'AskSlim',       ruleset:'stock'},
+  wealthcharts :{label:'WealthCharts',  ruleset:'stock'},
+  other        :{label:'My own list',   ruleset:'stock'},
   options_sub_1:{label:'Options service 1', ruleset:'options'},
   options_sub_2:{label:'Options service 2', ruleset:'options'},
   options_sub_3:{label:'Options service 3', ruleset:'options'},
@@ -11742,7 +11760,21 @@ function oreParseAlerts(){
     statusEl.textContent='⚠ No tickers found in that text. Paste a report, a watchlist, or just a list of symbols.';
     return;
   }
-  parsed.forEach(p=>{p.source=service;});
+  // The picker said one thing; the text may plainly be another. Tagging from
+  // the picker meant pasting an Acorn alerts table with Motley Fool left
+  // selected filed every one of those tickers under Motley Fool -- which
+  // destroys the only reason the tag exists: knowing which service earns its
+  // keep, and which ruleset to apply. The detector wins when it is sure, and
+  // the status line says so rather than quietly overriding the choice.
+  let tag=service;
+  let detected='unknown';
+  try{ detected=oreDetectService(rawText); }catch(e){}
+  if(detected&&detected!=='unknown'&&detected!==service){
+    tag=detected;
+    mode=(mode?mode+' · ':'')+'read as '+detected.replace(/_/g,' ')
+        +(service?' (picker said '+String(service).replace(/_/g,' ')+')':'');
+  }
+  parsed.forEach(p=>{p.source=tag;});
 
   // Collapse repeats inside a single report — a ticker appearing more than once
   // should still queue only once.
