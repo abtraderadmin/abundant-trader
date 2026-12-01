@@ -78,18 +78,30 @@ t('one bar touching both resolves to the stop, never the target',()=>{
     'a daily bar does not say which came first; flattering the tie is how a '
     +'scorecard becomes worthless');
 });
-t('a bar wholly past the entry is a gap-through, not a stop-out',()=>{
+t('a breakout fills when price rises INTO the entry',()=>{
+  // These alerts are breakouts -- "breakout above 50.00", "breakdown below
+  // 189.43" -- not pullbacks. The first version tested a long for low<=entry,
+  // which is a dip-buy, so every breakout read as filled on day one or never
+  // filled at all. Containment needs no assumption about the approach.
   const o=atAlertOutcome(L(),[bar('2026-11-02',8.0,8.9),bar('2026-11-03',9.9,13.5)]);
+  assert.strictEqual(o.state,'hit','rose from 8.9 through the 10 entry to 13.5');
+  assert.strictEqual(o.trigDate,'2026-11-03');
+});
+t('a bar below both entry and stop cannot stop a trade not yet on',()=>{
+  const o=atAlertOutcome(L(),[bar('2026-11-02',8.0,8.9)]);
+  assert.strictEqual(o.state,'untriggered','never reached the 10 entry');
+});
+t('a short fills when price falls INTO the entry',()=>{
+  assert.strictEqual(atAlertOutcome(S(),[bar('2026-11-02',11.5,12)]).state,'untriggered',
+    'stayed above the 10 entry the whole bar');
+  assert.strictEqual(atAlertOutcome(S(),
+    [bar('2026-11-02',11.5,12),bar('2026-11-03',6.8,10.2)]).state,'hit',
+    'fell through 10 and on to the 7 target');
+});
+t('a level jumped between sessions is a gap, not a fill',()=>{
+  const o=atAlertOutcome(L(),[bar('2026-11-02',8.0,8.9),bar('2026-11-03',10.5,11)]);
   assert.strictEqual(o.state,'gapped',
-    'price never came back to 10 to be filled; blaming the setup for that '
-    +'would punish it for a trade nobody could take');
-});
-t('but a bar that straddles the entry is a real fill',()=>{
-  const o=atAlertOutcome(L(),[bar('2026-11-02',9.5,10.4),bar('2026-11-03',9.9,13.5)]);
-  assert.strictEqual(o.state,'hit');
-});
-t('a short gaps through its entry the other way',()=>{
-  assert.strictEqual(atAlertOutcome(S(),[bar('2026-11-02',11.5,12)]).state,'gapped');
+    'closed below 10, opened above it; there was no fill at the stated entry');
 });
 t('no bars means no answer, not a zero',()=>{
   assert.strictEqual(atAlertOutcome(L(),[]).state,'no data');

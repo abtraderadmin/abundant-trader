@@ -11127,20 +11127,29 @@ function atAlertOutcome(a,bars){
   if(!Array.isArray(bars)||!bars.length)return{state:'no data',why:'no price history'};
   var LONG=String(a.direction).toUpperCase()==='LONG';
   var e=+a.entry, st=+a.stop, tg=+(a.target1!=null?a.target1:a.target);
-  var trig=null;
+  var trig=null, prev=null;
   for(var i=0;i<bars.length;i++){
     var b=bars[i];
     var hi=+b.high, lo=+b.low;
     if(!isFinite(hi)||!isFinite(lo))continue;
     if(!trig){
-      if(LONG?(lo<=e):(hi>=e)){
-        trig=b.date;
-        // The whole bar on the far side of the entry means price gapped
-        // through it rather than coming back to it. There was no fill to be
-        // had at the stated level, so this is not a stop-out and counting it
-        // as one would blame the setup for a trade nobody could take.
-        if(LONG?(hi<e):(lo>e))return{state:'gapped',trigDate:trig,endDate:b.date};
-      } else continue;
+      // Triggered when the bar's range contains the entry, whichever side
+      // price approached from. The first version assumed a pullback -- a long
+      // filled on a dip to the entry -- and these alerts are breakouts:
+      // "breakout above 50.00", "breakdown below 189.43". That had the test
+      // inverted for every one of them, so a setup that ran straight to target
+      // read as never triggered while one that never reached its level read as
+      // filled on day one. Containment needs no assumption either way.
+      if(lo<=e&&e<=hi){ trig=b.date; }
+      else {
+        // Price jumped the level between sessions: one bar wholly on one side,
+        // the next wholly on the other. There was no fill to be had at the
+        // stated entry, so it is neither a win nor a loss for the setup.
+        if(prev&&((prev.hi<e&&lo>e)||(prev.lo>e&&hi<e)))
+          return{state:'gapped',trigDate:b.date,endDate:b.date};
+        prev={hi:hi,lo:lo};
+        continue;
+      }
     }
     var hitStop=LONG?(lo<=st):(hi>=st);
     var hitTgt =LONG?(hi>=tg):(lo<=tg);
