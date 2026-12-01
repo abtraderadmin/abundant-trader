@@ -17024,6 +17024,113 @@ function atNormalizeAccountNames(opts){
   return {plan:plan,moved:moved};
 }
 
+// ── ONE ROW PER SETUP ────────────────────────────────────────────────────
+// Acorn republishes unchanged ideas week after week. Until the import learned
+// to update in place, every re-import added a row: four tickers reached three
+// copies each, and the copies disagreed -- URGN read 'watch' on one and
+// 'rejected' on another at the same time. New duplicates can no longer form;
+// this collapses the ones already saved.
+//
+// The rule, stated once so it is not guessed at twice:
+//   - the most recent read of a setup wins its levels and its decision
+//   - anything an older copy knew that the survivor does not is carried over,
+//     never discarded: the analyzer rows hold fibs, EMAs and an option plan
+//     that the Acorn rows never had
+//   - a row with no direction joins a directional one ONLY when there is
+//     exactly one, so a blank never has to choose between a long and a short
+//   - first-seen keeps the earliest date in the group, so a setup carried for
+//     weeks does not read as new
+//
+// Nothing is destroyed. The superseded copies leave state.discoveries, which
+// is what tombstones their mirrored rows through the normal push -- the rows
+// stay on the server, flagged, rather than being deleted.
+function atDiscoDay(d){
+  return String((d&&(d.analysisDate||d.statusDate))||'').slice(0,10);
+}
+function oreMergePlan(list){
+  var rows=(list||[]).filter(function(d){return d&&d.ticker&&!d.deleted;});
+  var groups={};
+  rows.forEach(function(d){
+    var t=String(d.ticker).toUpperCase();
+    var dir=String(d.direction||'').toUpperCase();
+    if(!groups[t])groups[t]={};
+    if(!groups[t][dir])groups[t][dir]=[];
+    groups[t][dir].push(d);
+  });
+  var drop=[], conflicts=[], merged=[];
+  Object.keys(groups).forEach(function(t){
+    var byDir=groups[t];
+    var dirs=Object.keys(byDir).filter(function(k){return k!=='';});
+    if(byDir['']&&dirs.length===1){
+      byDir[dirs[0]]=byDir[dirs[0]].concat(byDir['']);
+      delete byDir[''];
+    }
+    Object.keys(byDir).forEach(function(dir){
+      var set=byDir[dir];
+      if(set.length<2)return;
+      var sorted=set.slice().sort(function(a,b){
+        var da=atDiscoDay(a), db=atDiscoDay(b);
+        if(da!==db)return da<db?1:-1;              // newest first
+        return ((b.entry>0)?1:0)-((a.entry>0)?1:0); // then the one with levels
+      });
+      var win=sorted[0], rest=sorted.slice(1);
+      var seen={}; set.forEach(function(d){seen[d.status||'']=1;});
+      if(Object.keys(seen).length>1){
+        conflicts.push({ticker:t,direction:dir,kept:(win.status||''),
+          others:Object.keys(seen).filter(function(x){return x!==(win.status||'');})});
+      }
+      rest.forEach(function(d){
+        Object.keys(d).forEach(function(k){
+          if(k==='id'||k==='deleted')return;
+          var v=win[k];
+          var blank=(v===undefined||v===null||v===''
+                     ||(typeof v==='number'&&!isFinite(v)));
+          if(!blank)return;
+          var nv=d[k];
+          if(nv!==undefined&&nv!==null&&nv!=='')win[k]=nv;
+        });
+      });
+      var days=set.map(atDiscoDay).filter(Boolean).sort();
+      if(days.length&&(!win.firstSeen||days[0]<win.firstSeen))win.firstSeen=days[0];
+      merged.push({ticker:t,direction:dir,kept:win.id,copies:set.length});
+      drop=drop.concat(rest);
+    });
+  });
+  return {drop:drop, conflicts:conflicts, merged:merged};
+}
+function oreMergeDuplicates(){
+  if(!Array.isArray(state.discoveries))return {drop:[],conflicts:[],merged:[]};
+  var plan=oreMergePlan(state.discoveries);
+  if(!plan.drop.length)return plan;
+  var gone={}; plan.drop.forEach(function(d){gone[d.id]=1;});
+  state.discoveries=state.discoveries.filter(function(d){return !gone[d.id];});
+  try{saveState();}catch(e){}
+  try{if(typeof renderDiscoveries==='function')renderDiscoveries();}catch(e){}
+  try{if(typeof watchlistRender==='function')watchlistRender();}catch(e){}
+  console.log('[AT] opportunities merged: '+plan.drop.length+' duplicate row(s) folded into '
+    +plan.merged.length+' setup(s)'
+    +(plan.conflicts.length?('; '+plan.conflicts.length+' had conflicting decisions'):''));
+  return plan;
+}
+// Gated on whether there is work to do, not on a flag: a backup restored from
+// an older state can carry the flag while the duplicates are still inside it.
+function oreMergeDuplicatesOnce(){
+  if(!state||!Array.isArray(state.discoveries))return;
+  var plan=oreMergeDuplicates();
+  if(!plan.drop.length)return;
+  var msg=plan.drop.length+' duplicate opportunit'+(plan.drop.length===1?'y':'ies')
+    +' folded into '+plan.merged.length+' setup'+(plan.merged.length===1?'':'s')
+    +' \u2014 newest read kept.';
+  if(plan.conflicts.length){
+    msg+=' '+plan.conflicts.length+' had two different decisions: '
+      +plan.conflicts.slice(0,4).map(function(c){
+          return c.ticker+' kept as '+(c.kept||'no status');
+        }).join(', ')
+      +(plan.conflicts.length>4?'\u2026':'')+'.';
+  }
+  if(typeof toast==='function')toast(msg,'ok',11000);
+}
+
 // Runs once. Renaming rewrites every trade that carries the name, so it should
 // not repeat on every load.
 function atNormalizeAccountNamesOnce(){
@@ -17174,6 +17281,9 @@ async function atPushAccounts(){
       // warning and nothing ran.
       atNormalizeAccountNamesOnce();
       atDeriveAccounts();
+      // After the names are canonical, so a setup saved under a spaced account
+      // name is not treated as a different one.
+      try{oreMergeDuplicatesOnce();}catch(e){console.warn('[AT] opportunity merge failed',e);}
       console.log('[AT] accounts derived:',(state.accounts||[]).length);
     }catch(e){console.warn('[AT] account derivation failed',e);}
   }
