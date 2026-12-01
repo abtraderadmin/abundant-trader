@@ -14740,10 +14740,10 @@ function paOrdParse(text){
 }
 
 // Match the file's account label to one already configured. The export writes
-// PA-APEX-4687-12 while the app holds "PA -APEX-4687-12", so compare on digits.
+// PA-APEX-9900-12 while the app holds "PA -APEX-9900-12", so compare on digits.
 function paOrdMatchAcct(raw){
   // Digits alone are not an identity. Black Vault ids are alphanumeric --
-  // BVFE1E00IWNI, ...IWNJ and ...IWNK all reduce to "100", so a digit match
+  // VAULT-I, ...IWNJ and ...IWNK all reduce to "100", so a digit match
   // would have filed three different accounts into whichever was found first.
   // Compare the whole alphanumeric id, and only fall back to digits when
   // there are enough of them to mean something.

@@ -12,10 +12,10 @@ const BLOB='at_v2';
 const g=id=>w.document.getElementById(id);
 function seed(){
   w.localStorage.setItem(BLOB,JSON.stringify({settings:{
-    evalAccounts:['Apex-4687-102','Apex-4687-107','Apex-4687-108','','','','','','',''],
-    paAccounts:['PA-APEX-4687-13','','','',''],
-    accountGoals:{'Apex-4687-102':3000},
-    apexAccounts:{'Apex-4687-102':{size:50000,firm:'Apex'}}},trades:[]}));
+    evalAccounts:['Apex-9900-102','Apex-9900-107','Apex-9900-108','','','','','','',''],
+    paAccounts:['PA-APEX-9900-13','','','',''],
+    accountGoals:{'Apex-9900-102':3000},
+    apexAccounts:{'Apex-9900-102':{size:50000,firm:'Apex'}}},trades:[]}));
   w.loadState(); w.renderCfg();
 }
 const type=(id,v)=>{const el=g(id); el.value=v; el.dispatchEvent(new w.Event('input',{bubbles:true}));};
@@ -23,28 +23,28 @@ const type=(id,v)=>{const el=g(id); el.value=v; el.dispatchEvent(new w.Event('in
 console.log('\ntyping then repainting');
 seed();
 t('the existing names are shown',()=>{
-  assert.strictEqual(g('cfg-ev1').value,'Apex-4687-102');
+  assert.strictEqual(g('cfg-ev1').value,'Apex-9900-102');
   assert.strictEqual(g('cfg-ev4').value,'');
 });
 t('three new names typed into empty rows survive a repaint',()=>{
-  type('cfg-ev4','BVFE1E00IWNI');
-  type('cfg-ev5','BVFE1E00IWNJ');
-  type('cfg-ev6','BVFE1E00IWNK');
+  type('cfg-ev4','VAULT-I');
+  type('cfg-ev5','VAULT-J');
+  type('cfg-ev6','VAULT-K');
   w.renderCfg();                       // the repaint that used to wipe them
-  assert.strictEqual(g('cfg-ev4').value,'BVFE1E00IWNI');
-  assert.strictEqual(g('cfg-ev5').value,'BVFE1E00IWNJ');
-  assert.strictEqual(g('cfg-ev6').value,'BVFE1E00IWNK');
+  assert.strictEqual(g('cfg-ev4').value,'VAULT-I');
+  assert.strictEqual(g('cfg-ev5').value,'VAULT-J');
+  assert.strictEqual(g('cfg-ev6').value,'VAULT-K');
 });
 t('using a status dropdown does not wipe them — the reported bug',()=>{
   const sel=g('cfg-ev1-st');
   assert(sel,'no status control to drive');
   sel.value='blown';
   sel.dispatchEvent(new w.Event('change'));
-  assert.strictEqual(g('cfg-ev4').value,'BVFE1E00IWNI','the names were erased again');
-  assert.strictEqual(g('cfg-ev6').value,'BVFE1E00IWNK');
+  assert.strictEqual(g('cfg-ev4').value,'VAULT-I','the names were erased again');
+  assert.strictEqual(g('cfg-ev6').value,'VAULT-K');
 });
 t('and the status still took effect',()=>
-  assert.strictEqual(w.atAcctStatus('Apex-4687-102'),'blown'));
+  assert.strictEqual(w.atAcctStatus('Apex-9900-102'),'blown'));
 t('a PA row is protected the same way',()=>{
   type('cfg-pa2','PA-NEW-1');
   w.renderCfg();
@@ -60,9 +60,9 @@ console.log('\nsaving commits and releases');
 t('Save stores every typed name',()=>{
   w.savePAAccounts();
   const ev=JSON.parse(w.localStorage.getItem(BLOB)).settings.evalAccounts;
-  assert.strictEqual(ev[3],'BVFE1E00IWNI');
-  assert.strictEqual(ev[4],'BVFE1E00IWNJ');
-  assert.strictEqual(ev[5],'BVFE1E00IWNK');
+  assert.strictEqual(ev[3],'VAULT-I');
+  assert.strictEqual(ev[4],'VAULT-J');
+  assert.strictEqual(ev[5],'VAULT-K');
 });
 t('after saving, a repaint may refresh the boxes again',()=>{
   assert.strictEqual(w.document.querySelectorAll('[data-at-dirty="1"]').length,0,
@@ -70,7 +70,7 @@ t('after saving, a repaint may refresh the boxes again',()=>{
 });
 t('a repaint then shows what was saved',()=>{
   w.renderCfg();
-  assert.strictEqual(g('cfg-ev4').value,'BVFE1E00IWNI');
+  assert.strictEqual(g('cfg-ev4').value,'VAULT-I');
 });
 
 console.log('\nthe status control no longer repaints the whole form');

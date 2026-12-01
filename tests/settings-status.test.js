@@ -8,8 +8,8 @@ const w=dom.window; w.addEventListener('error',()=>{});
 let fail=0;
 const t=(m,fn)=>{try{fn();console.log('  ok   '+m);}catch(e){fail++;console.log('  FAIL '+m+'\n       '+e.message);}};
 const BLOB='at_v2';
-const EV=['Apex-4687-102','Apex-4687-107','Apex-4687-108'];
-const PA=['PA-APEX-4687-12','PA-APEX-4687-13'];
+const EV=['Apex-9900-102','Apex-9900-107','Apex-9900-108'];
+const PA=['PA-APEX-9900-12','PA-APEX-9900-13'];
 function seed(){
   const cur={settings:{evalAccounts:EV.concat(['','','','','','','']),
                        paAccounts:PA.concat(['','','']),apexAccounts:{}},trades:[]};
@@ -60,25 +60,25 @@ t('changing eval row 2 closes 107, not 108',()=>{
   const sel=w.document.getElementById('cfg-ev2-st');
   sel.value='blown';
   sel.dispatchEvent(new w.Event('change'));
-  assert.strictEqual(w.atAcctStatus('Apex-4687-107'),'blown','107 not closed');
-  assert.strictEqual(w.atAcctStatus('Apex-4687-108'),'active','108 was closed instead');
-  assert.strictEqual(w.atAcctStatus('Apex-4687-102'),'active','102 was touched');
+  assert.strictEqual(w.atAcctStatus('Apex-9900-107'),'blown','107 not closed');
+  assert.strictEqual(w.atAcctStatus('Apex-9900-108'),'active','108 was closed instead');
+  assert.strictEqual(w.atAcctStatus('Apex-9900-102'),'active','102 was touched');
 });
 t('changing PA row 1 closes -12, not -13',()=>{
   const sel=w.document.getElementById('cfg-pa1-st');
   sel.value='blown';
   sel.dispatchEvent(new w.Event('change'));
-  assert.strictEqual(w.atAcctStatus('PA-APEX-4687-12'),'blown');
-  assert.strictEqual(w.atAcctStatus('PA-APEX-4687-13'),'active');
+  assert.strictEqual(w.atAcctStatus('PA-APEX-9900-12'),'blown');
+  assert.strictEqual(w.atAcctStatus('PA-APEX-9900-13'),'active');
 });
 t('an eval can be closed at all — the Apex panel never could',()=>{
-  assert.strictEqual(w.atAcctClosed('Apex-4687-107'),true);
+  assert.strictEqual(w.atAcctClosed('Apex-9900-107'),true);
   const active=Array.from(w.atActiveFutAccts());
-  assert(!active.includes('Apex-4687-107'),'closed eval still offered for new trades');
-  assert(active.includes('Apex-4687-108'),'108 wrongly withdrawn');
+  assert(!active.includes('Apex-9900-107'),'closed eval still offered for new trades');
+  assert(active.includes('Apex-9900-108'),'108 wrongly withdrawn');
 });
 t('the date is recorded',()=>
-  assert(/^\d{4}-\d{2}-\d{2}$/.test((cfg()['Apex-4687-107']||{}).closedOn||''),'no closedOn'));
+  assert(/^\d{4}-\d{2}-\d{2}$/.test((cfg()['Apex-9900-107']||{}).closedOn||''),'no closedOn'));
 
 console.log('\nthe loop binding is per-iteration');
 t('let, not var',()=>
@@ -89,8 +89,8 @@ t('setting it back to active clears the status',()=>{
   const sel=w.document.getElementById('cfg-ev2-st');
   sel.value='active';
   sel.dispatchEvent(new w.Event('change'));
-  assert.strictEqual(w.atAcctStatus('Apex-4687-107'),'active');
-  assert(Array.from(w.atActiveFutAccts()).includes('Apex-4687-107'));
+  assert.strictEqual(w.atAcctStatus('Apex-9900-107'),'active');
+  assert(Array.from(w.atActiveFutAccts()).includes('Apex-9900-107'));
 });
 
 console.log(fail?'\n'+fail+' failure(s)\n':'\nall checks passed\n');

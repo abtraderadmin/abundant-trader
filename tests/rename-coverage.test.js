@@ -72,24 +72,24 @@ if (fns.some(x => !x)) {
 } else {
   const state = {
     settings: {
-      accountGoals:     { 'PA -APEX-4687-12': 4000 },
+      accountGoals:     { 'PA -APEX-9900-12': 4000 },
       accountDayGoals:  {},
-      accountPriorPL:   { 'PA -APEX-4687-12': 1200 },
+      accountPriorPL:   { 'PA -APEX-9900-12': 1200 },
       accountTaxDeferred: {}, accountBirthYear: {},
       accountAnnualDist: {}, accountAnnualContrib: {},
       // the $150k figures, which must survive a rename
-      apexAccounts: { 'PA -APEX-4687-12': { size: 150000, dd: 5000, maxContracts: 17 } },
+      apexAccounts: { 'PA -APEX-9900-12': { size: 150000, dd: 5000, maxContracts: 17 } },
     },
     stockHoldings: {}, portfolioOpen: {}, transactionHistory: {},
     trades: [
-      { id: 't1', account: 'PA -APEX-4687-12', netPL: 120 },
+      { id: 't1', account: 'PA -APEX-9900-12', netPL: 120 },
       { id: 't2', account: 'Alpha-0001',          netPL: 80  },
     ],
-    withdrawals: [{ id: 'w1', account: 'PA -APEX-4687-12', amount: 500 }],
+    withdrawals: [{ id: 'w1', account: 'PA -APEX-9900-12', amount: 500 }],
   };
 
   const run = new Function('state', 'console',
-    fns.join('\n') + '\nreturn atMigrateAccountName("PA -APEX-4687-12","PA-12");');
+    fns.join('\n') + '\nreturn atMigrateAccountName("PA -APEX-9900-12","PA-12");');
   const moved = run(state, { log(){}, warn(){} });
 
   const cfg = state.settings.apexAccounts;
@@ -98,7 +98,7 @@ if (fns.some(x => !x)) {
   else
     fail('apexAccounts did NOT follow the rename — drawdown would reset to the $2,500 default');
 
-  if (cfg['PA -APEX-4687-12'] === undefined) pass('old apexAccounts key removed');
+  if (cfg['PA -APEX-9900-12'] === undefined) pass('old apexAccounts key removed');
   else fail('old apexAccounts key left behind — two configs for one account');
 
   if (state.settings.accountGoals['PA-12'] === 4000) pass('accountGoals followed');

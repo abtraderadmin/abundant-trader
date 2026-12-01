@@ -7,7 +7,7 @@ const w=dom.window; w.addEventListener('error',()=>{});
 let fail=0;
 const t=(m,fn)=>{try{fn();console.log('  ok   '+m);}catch(e){fail++;console.log('  FAIL '+m+'\n       '+e.message);}};
 
-const BLOWN='PA-APEX-4687-12', LIVE='PA-APEX-4687-13';
+const BLOWN='PA-APEX-9900-12', LIVE='PA-APEX-9900-13';
 const BLOB='at_v2';
 function seed(patch){
   let cur={}; try{cur=JSON.parse(w.localStorage.getItem(BLOB)||'{}');}catch(e){}

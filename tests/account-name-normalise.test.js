@@ -38,8 +38,8 @@ function liveState() {
     ({ id: acct + '-' + i, account: acct, module: 'futures', netPL: 10 }));
   return {
     trades: [
-      ...trade('PA -APEX-4687-12', 152),
-      ...trade('PA -APEX-4687-13', 88),
+      ...trade('PA -APEX-9900-12', 152),
+      ...trade('PA -APEX-9900-13', 88),
       ...trade('Joint ACME-0002', 16),
       ...trade('Alpha-0001', 9),
       ...trade('ET-Beta', 8),
@@ -53,19 +53,19 @@ function liveState() {
     portfolioOpen: {}, transactionHistory: {},
     settings: {
       cashAccounts:  ['Alpha-0001', 'ET-Beta', 'Joint ACME-0002'],
-      evalAccounts:  ['Apex-4687-102'],
-      paAccounts:    ['PA -APEX-4687-12', 'PA -APEX-4687-13'],
+      evalAccounts:  ['Apex-9900-102'],
+      paAccounts:    ['PA -APEX-9900-12', 'PA -APEX-9900-13'],
       paperAccounts: ['ET-PT', 'TOS-PT'],
       // A deliberate merge. It is the user's data, so it comes from
       // their settings, not from a table baked into the source.
       accountAliases: { 'ET-Beta': 'Beta-0003' },
-      apexAccounts:  { 'PA -APEX-4687-12': { size: 50000, dd: 2500 },
-                       'PA -APEX-4687-13': { size: 50000, dd: 2500 } },
-      accountGoals:  { 'PA -APEX-4687-12': 4000, 'PA -APEX-4687-13': 4000, 'Apex-4687-102': 1000 },
-      accountPriorPL:{ 'PA -APEX-4687-12': 1200, 'PA -APEX-4687-13': 1100 },
-      accountDayGoals:{ 'PA -APEX-4687-12': 250, 'PA -APEX-4687-13': 250,
+      apexAccounts:  { 'PA -APEX-9900-12': { size: 50000, dd: 2500 },
+                       'PA -APEX-9900-13': { size: 50000, dd: 2500 } },
+      accountGoals:  { 'PA -APEX-9900-12': 4000, 'PA -APEX-9900-13': 4000, 'Apex-9900-102': 1000 },
+      accountPriorPL:{ 'PA -APEX-9900-12': 1200, 'PA -APEX-9900-13': 1100 },
+      accountDayGoals:{ 'PA -APEX-9900-12': 250, 'PA -APEX-9900-13': 250,
                         'Alpha-0001': 250, 'ET-Beta': 250, 'Joint ACME-0002': 250,
-                        'Apex-4687-102': 250 },
+                        'Apex-9900-102': 250 },
       accountTaxDeferred: {}, accountBirthYear: {},
       accountAnnualDist: {}, accountAnnualContrib: {},
     },
@@ -87,10 +87,10 @@ const canon = s => new Function(grab('atCanonAcctName') + '\nreturn atCanonAcctN
 [
   ['Alpha -0001',          'Alpha-0001'],
   ['Joint ACME -0002', 'Joint ACME-0002'],
-  ['PA -APEX-4687-12',   'PA-APEX-4687-12'],
+  ['PA -APEX-9900-12',   'PA-APEX-9900-12'],
   ['Beta -0003',          'Beta-0003'],
   ['ET-Beta',             'ET-Beta'],
-  ['Apex-4687-102',      'Apex-4687-102'],
+  ['Apex-9900-102',      'Apex-9900-102'],
   ['TOS-PT',             'TOS-PT'],
   ['  Alpha - 0001  ',     'Alpha-0001'],
 ].forEach(([i, o]) => {
@@ -110,13 +110,13 @@ const expected = [
   'ET-Beta → Beta-0003',
   'Beta -0003 → Beta-0003',
   'Joint ACME -0002 → Joint ACME-0002',
-  'PA -APEX-4687-12 → PA-APEX-4687-12',
-  'PA -APEX-4687-13 → PA-APEX-4687-13',
+  'PA -APEX-9900-12 → PA-APEX-9900-12',
+  'PA -APEX-9900-13 → PA-APEX-9900-13',
   'Alpha -0001 → Alpha-0001',
 ].sort();
 if (JSON.stringify(pairs) === JSON.stringify(expected)) pass('plan is the 5 spaced names plus the ET-Beta merge');
 else fail('plan wrong:\n    got      ' + pairs.join('\n             ') + '\n    expected ' + expected.join('\n             '));
-if (!plan.some(p => ['Apex-4687-102','TOS-PT','ET-PT','Alpha-0001'].includes(p.from)))
+if (!plan.some(p => ['Apex-9900-102','TOS-PT','ET-PT','Alpha-0001'].includes(p.from)))
   pass('names already canonical are left alone');
 else fail('a clean name was scheduled for rename');
 
@@ -125,9 +125,9 @@ console.log('\napplied');
 let { state: st } = run(liveState());
 
 const acctCount = n => st.trades.filter(t => t.account === n).length;
-if (acctCount('PA-APEX-4687-12') === 152 && acctCount('PA-APEX-4687-13') === 88)
+if (acctCount('PA-APEX-9900-12') === 152 && acctCount('PA-APEX-9900-13') === 88)
   pass('all 240 PA trades carry the canonical name');
-else fail('PA trades: ' + acctCount('PA-APEX-4687-12') + '/' + acctCount('PA-APEX-4687-13'));
+else fail('PA trades: ' + acctCount('PA-APEX-9900-12') + '/' + acctCount('PA-APEX-9900-13'));
 if (st.trades.filter(t => /\s-/.test(t.account)).length === 0)
   pass('no trade is left with a spaced name');
 else fail(st.trades.filter(t => /\s-/.test(t.account)).length + ' trades still spaced');
@@ -167,17 +167,17 @@ if (st.stockHoldings['Alpha-0001'] && !st.stockHoldings['Alpha -0001'])
 else fail('both keys still present');
 
 console.log('\nsettings');
-if (JSON.stringify(st.settings.paAccounts) === JSON.stringify(['PA-APEX-4687-12','PA-APEX-4687-13']))
+if (JSON.stringify(st.settings.paAccounts) === JSON.stringify(['PA-APEX-9900-12','PA-APEX-9900-13']))
   pass('paAccounts rewritten');
 else fail('paAccounts: ' + JSON.stringify(st.settings.paAccounts));
-if (st.settings.apexAccounts['PA-APEX-4687-12'] &&
-    st.settings.apexAccounts['PA-APEX-4687-12'].dd === 2500 &&
-    !st.settings.apexAccounts['PA -APEX-4687-12'])
+if (st.settings.apexAccounts['PA-APEX-9900-12'] &&
+    st.settings.apexAccounts['PA-APEX-9900-12'].dd === 2500 &&
+    !st.settings.apexAccounts['PA -APEX-9900-12'])
   pass('apexAccounts moved with its $2,500 drawdown intact');
 else fail('apexAccounts did not follow: ' + JSON.stringify(Object.keys(st.settings.apexAccounts)));
-if (st.settings.accountPriorPL['PA-APEX-4687-12'] === 1200) pass('prior P/L followed');
+if (st.settings.accountPriorPL['PA-APEX-9900-12'] === 1200) pass('prior P/L followed');
 else fail('prior P/L lost');
-if (st.settings.accountDayGoals['PA-APEX-4687-12'] === 250 &&
+if (st.settings.accountDayGoals['PA-APEX-9900-12'] === 250 &&
     st.settings.accountDayGoals['Alpha-0001'] === 250 &&
     Object.keys(st.settings.accountDayGoals).length === 6)
   pass('day goals followed, still six accounts');
@@ -196,7 +196,7 @@ const s3 = liveState();
 const sb = { state: s3, console: { log(){}, warn(){} }, saveState(){}, atDeriveAccounts(){}, toast(){} };
 vm.createContext(sb); vm.runInContext(src.join('\n'), sb);
 vm.runInContext('atNormalizeAccountNamesOnce()', sb);
-const after1 = s3.trades.filter(t => t.account === 'PA-APEX-4687-12').length;
+const after1 = s3.trades.filter(t => t.account === 'PA-APEX-9900-12').length;
 vm.runInContext('atNormalizeAccountNamesOnce()', sb);
 if (s3.settings._acctNamesNormalizedV === 2 && after1 === 152)
   pass('the once-guard is set, so 273 records are not rewritten on every load');
@@ -206,12 +206,12 @@ console.log('\nno collision destroys data');
 // If a canonical name already holds data in the same map, the rename must skip
 // rather than overwrite.
 const clash = liveState();
-clash.settings.accountGoals['PA-APEX-4687-12'] = 9999;   // destination occupied
+clash.settings.accountGoals['PA-APEX-9900-12'] = 9999;   // destination occupied
 const { state: cs } = run(clash);
-if (cs.settings.accountGoals['PA-APEX-4687-12'] === 9999)
+if (cs.settings.accountGoals['PA-APEX-9900-12'] === 9999)
   pass('an occupied destination is not overwritten');
-else fail('existing data was clobbered: ' + cs.settings.accountGoals['PA-APEX-4687-12']);
-if (cs.trades.filter(t => t.account === 'PA-APEX-4687-12').length === 152)
+else fail('existing data was clobbered: ' + cs.settings.accountGoals['PA-APEX-9900-12']);
+if (cs.trades.filter(t => t.account === 'PA-APEX-9900-12').length === 152)
   pass('trades still migrate even when one map skips');
 else fail('trades did not migrate alongside a skipped map');
 

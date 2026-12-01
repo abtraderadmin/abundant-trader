@@ -44,7 +44,7 @@ console.log('\nthe real Black Vault account, from its own export');
 // day session $3,006.28, evening $278.48, total $3,284.76.
 const BLOB='at_v2';
 let n=0;
-const fill=(date,time,pl,hold)=>({id:'t'+(++n),module:'futures',account:'BVFE1E00IWNI',
+const fill=(date,time,pl,hold)=>({id:'t'+(++n),module:'futures',account:'VAULT-I',
   date,entryTime:time,symbol:'ES',direction:'LONG',qty:2,netPL:pl,grossPL:pl,
   holdSec:hold==null?30:hold,status:'CLOSED',exitPrice:1});
 // Anchored to the app's own clock: the second session must be the live one
@@ -53,13 +53,13 @@ const LIVE=w.atLiveSessionDate();
 const PREV=(()=>{const d=new Date(LIVE+'T12:00:00');d.setDate(d.getDate()-1);
   return d.toISOString().slice(0,10);})();
 w.localStorage.setItem(BLOB,JSON.stringify({
-  settings:{evalAccounts:['BVFE1E00IWNI','','','','','','','','',''],paAccounts:['','','','',''],
-    accountGoals:{'BVFE1E00IWNI':3000},
-    apexAccounts:{'BVFE1E00IWNI':{size:50000,firm:'Black Vault'}}},
+  settings:{evalAccounts:['VAULT-I','','','','','','','','',''],paAccounts:['','','','',''],
+    accountGoals:{'VAULT-I':3000},
+    apexAccounts:{'VAULT-I':{size:50000,firm:'Black Vault'}}},
   trades:[fill(PREV,'10:50:00',3006.28,30),
           fill(LIVE,'10:30:00',278.48,30)]}));
 w.loadState();
-const e=()=>w.evalEval('BVFE1E00IWNI');
+const e=()=>w.evalEval('VAULT-I');
 
 t('the evening fill is a separate trading day',()=>
   assert.strictEqual(e().days,2,'the two sessions merged into one day'));
@@ -107,14 +107,14 @@ t('Black Vault\'s floor never stops trailing — Apex\'s caps',()=>{
   assert.strictEqual(g.locked,false);
   assert.strictEqual(g.protectedAtStart,true,'floor is above the starting balance');
   const b=JSON.parse(w.localStorage.getItem(BLOB));
-  b.settings.apexAccounts={'BVFE1E00IWNI':{size:50000,firm:'Apex'}};
+  b.settings.apexAccounts={'VAULT-I':{size:50000,firm:'Apex'}};
   w.localStorage.setItem(BLOB,JSON.stringify(b)); w.loadState();
   const a=e();
   assert.strictEqual(a.capped,true);
   assert.strictEqual(a.locked,true,'Apex caps once the floor clears start + 100');
   assert.strictEqual(a.floor,50100);
   // Restore
-  b.settings.apexAccounts={'BVFE1E00IWNI':{size:50000,firm:'Black Vault'}};
+  b.settings.apexAccounts={'VAULT-I':{size:50000,firm:'Black Vault'}};
   w.localStorage.setItem(BLOB,JSON.stringify(b)); w.loadState();
 });
 
@@ -144,7 +144,7 @@ t('and the row answers how long the trades actually ran',()=>{
 });
 t('Apex accounts get no short-duration rule at all',()=>{
   const b=JSON.parse(w.localStorage.getItem(BLOB));
-  b.settings.apexAccounts={'BVFE1E00IWNI':{size:50000,firm:'Apex'}};
+  b.settings.apexAccounts={'VAULT-I':{size:50000,firm:'Apex'}};
   w.localStorage.setItem(BLOB,JSON.stringify(b)); w.loadState();
   const rules=w.evalRuleRows(e()).map(r=>r.rule).join('|');
   assert(!/Hold time/.test(rules),'Apex has no such rule');
@@ -228,18 +228,18 @@ t('changing the firm repaints the ledger, so the gate shows up at once',()=>{
 console.log('\naccount matching for alphanumeric ids');
 (function(){
   const b=JSON.parse(w.localStorage.getItem(BLOB));
-  b.settings.evalAccounts=['BVFE1E00IWNI','BVFE1E00IWNJ','BVFE1E00IWNK','','','','','','',''];
-  b.settings.paAccounts=['PA-APEX-4687-13','','','',''];
+  b.settings.evalAccounts=['VAULT-I','VAULT-J','VAULT-K','','','','','','',''];
+  b.settings.paAccounts=['PA-APEX-9900-13','','','',''];
   w.localStorage.setItem(BLOB,JSON.stringify(b)); w.loadState();
 })();
 t('three ids that share the same digits are told apart',()=>{
-  // BVFE1E00IWNI / J / K all reduce to "100" on a digits-only match.
-  assert.strictEqual(w.paOrdMatchAcct('BVFE1E00IWNI'),'BVFE1E00IWNI');
-  assert.strictEqual(w.paOrdMatchAcct('BVFE1E00IWNJ'),'BVFE1E00IWNJ');
-  assert.strictEqual(w.paOrdMatchAcct('BVFE1E00IWNK'),'BVFE1E00IWNK');
+  // VAULT-I / J / K all reduce to "100" on a digits-only match.
+  assert.strictEqual(w.paOrdMatchAcct('VAULT-I'),'VAULT-I');
+  assert.strictEqual(w.paOrdMatchAcct('VAULT-J'),'VAULT-J');
+  assert.strictEqual(w.paOrdMatchAcct('VAULT-K'),'VAULT-K');
 });
 t('the Apex style still matches',()=>
-  assert.strictEqual(w.paOrdMatchAcct('PA-APEX-4687-13'),'PA-APEX-4687-13'));
+  assert.strictEqual(w.paOrdMatchAcct('PA-APEX-9900-13'),'PA-APEX-9900-13'));
 t('an unknown account matches nothing rather than the nearest',()=>
   assert.strictEqual(w.paOrdMatchAcct('ZZZZ9999'),null));
 

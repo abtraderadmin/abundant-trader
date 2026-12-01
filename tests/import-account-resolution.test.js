@@ -31,11 +31,11 @@ function ctx() {
   const toasts = [];
   const sandbox = {
     state: {
-      trades: [{ account: 'PA-APEX-4687-12' }, { account: 'Alpha-0001' }, { account: 'Beta-0003' }],
+      trades: [{ account: 'PA-APEX-9900-12' }, { account: 'Alpha-0001' }, { account: 'Beta-0003' }],
       settings: {
         cashAccounts: ['Alpha-0001','Beta-0003','Joint ACME-0002'],
-        evalAccounts: ['Apex-4687-102'],
-        paAccounts:   ['PA-APEX-4687-12','PA-APEX-4687-13'],
+        evalAccounts: ['Apex-9900-102'],
+        paAccounts:   ['PA-APEX-9900-12','PA-APEX-9900-13'],
         paperAccounts:['ET-PT','TOS-PT'],
         accountAliases:{ 'ET-Beta':'Beta-0003' },
       },
@@ -55,7 +55,7 @@ let s = ctx();
 [
   ['Alpha -0001',          'Alpha-0001'],
   ['Joint ACME -0002', 'Joint ACME-0002'],
-  ['PA -APEX-4687-12',   'PA-APEX-4687-12'],
+  ['PA -APEX-9900-12',   'PA-APEX-9900-12'],
   ['  Alpha - 0001 ',      'Alpha-0001'],
   ['ET-Beta',             'Beta-0003'],   // the alias still applies on import
   ['Beta -0003',          'Beta-0003'],
@@ -67,7 +67,7 @@ let s = ctx();
 
 console.log('\nknown accounts import quietly');
 s = ctx();
-['Alpha -0001','PA -APEX-4687-12','ET-Beta','Joint ACME-0002'].forEach(n => resolve(s, n, 'holdings'));
+['Alpha -0001','PA -APEX-9900-12','ET-Beta','Joint ACME-0002'].forEach(n => resolve(s, n, 'holdings'));
 if (s.toasts.length === 0) pass('no warning for accounts the app already knows');
 else fail('warned on a known account: ' + JSON.stringify(s.toasts.map(t => t.msg)));
 
@@ -88,7 +88,7 @@ else fail('no remedy in the warning');
 console.log('\nknown-name set');
 s = ctx();
 const known = vm.runInContext('atKnownAccountNames()', s);
-['Alpha-0001','Beta-0003','Joint ACME-0002','PA-APEX-4687-12','PA-APEX-4687-13','Apex-4687-102','ET-PT','TOS-PT']
+['Alpha-0001','Beta-0003','Joint ACME-0002','PA-APEX-9900-12','PA-APEX-9900-13','Apex-9900-102','ET-PT','TOS-PT']
   .forEach(n => { if (known[n]) pass(n + ' recognised'); else fail(n + ' missing from the known set'); });
 if (!known['ET-Beta']) pass('ET-Beta is absent — it resolves to Beta-0003, not itself');
 else fail('ET-Beta should not be a known name after the merge');
