@@ -257,6 +257,13 @@ function pf(over){
   w.loadState(); w.renderAll();
   return d.getElementById('stockPortfolioPanel').innerHTML;
 }
+t('a broker-formatted date still counts as a date',()=>{
+  // "Nov 6 2026 06:58 PM ET" is what the export actually writes, and
+  // new Date() calls it Invalid. The bar found no date and never drew.
+  const html=pf({ts:'Nov 6 2026 06:58 PM ET'});
+  assert.match(html,/day[s]? old/,'the real export format must reach the warning');
+  assert.match(html,/Nov 6, 2026/);
+});
 t('stale prices are called stale, with the age',()=>{
   const html=pf();
   assert.match(html,/day[s]? old/,'an import does not reprice itself');

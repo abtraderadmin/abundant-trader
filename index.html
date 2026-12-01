@@ -7431,9 +7431,15 @@ function renderPortfolioHoldings(){
   // How old is this? An imported portfolio does not reprice itself, so every
   // figure below is whatever the broker said at import time. Shown as of when,
   // and flagged once it is old enough to make a sizing decision on bad prices.
+  // Broker exports date themselves "Nov 6 2026 06:58 PM ET", and new Date()
+  // returns Invalid Date on that trailing abbreviation -- so the first version
+  // of this bar found no date at all and silently never appeared, on exactly
+  // the stale import it exists to warn about. atTs already handles the format.
   let oldest=null;
-  accts.forEach(an=>{const t=h[an]&&h[an].ts?new Date(h[an].ts):null;
-    if(t&&!isNaN(t)&&(!oldest||t<oldest))oldest=t;});
+  accts.forEach(an=>{
+    const iso=(h[an]&&h[an].ts)?atTs(h[an].ts):null;
+    const t=iso?new Date(iso):null;
+    if(t&&!isNaN(t.getTime())&&(!oldest||t<oldest))oldest=t;});
   const ageDays=oldest?Math.floor((Date.now()-oldest.getTime())/86400000):null;
   const stale=ageDays!=null&&ageDays>=1;
   const staleBar=oldest?`<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;padding:8px 12px;border-radius:8px;font-size:11px;
