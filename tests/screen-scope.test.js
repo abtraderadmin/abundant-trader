@@ -85,8 +85,16 @@ console.log('\na closed account still drops out, on either screen');
   w.localStorage.setItem('at_v2',JSON.stringify(b)); w.loadState();
 })();
 w.renderGoals('goalsRibbon','statsRow');
-t('closed PA leaves the futures ribbon',()=>
-  assert(!/PA-A/.test(txt('goalsRibbon')),'closed PA still carded'));
+t('closed PA leaves the futures ribbon',()=>{
+  const cards=[...w.document.querySelectorAll("#goalsRibbon .goal-card")].map(c=>c.textContent);
+  assert(!cards.some(c=>/PA-A/.test(c)),'closed PA still carded');
+});
+t('but what it realised is stated, not silently dropped',()=>{
+  const note=w.document.querySelector("#goalsRibbon .goal-closed-note");
+  assert.ok(note,'excluding money without saying so is how $9,822 went missing');
+  assert.match(note.textContent,/PA-A/,'name the account so the figure can be traced');
+  assert.match(note.textContent,/Performance/,'say where it is still counted');
+});
 
 console.log(fail?'\n'+fail+' failure(s)\n':'\nall checks passed\n');
 dom.window.close(); process.exit(fail?1:0);

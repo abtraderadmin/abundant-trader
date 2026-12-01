@@ -84,7 +84,15 @@ console.log('\na closed eval drops out of both');
 })();
 t('the status took',()=>assert.strictEqual(w.atAcctClosed('Apex-4687-108'),true));
 w.renderGoals('goalsRibbon','statsRow');
-t('its card is gone',()=>assert(!/Apex-4687-108/.test(txt()),'closed eval still carded'));
+t('its card is gone',()=>{
+  const cards=[...w.document.querySelectorAll('#goalsRibbon .goal-card')].map(c=>c.textContent);
+  assert(!cards.some(c=>/Apex-4687-108/.test(c)),'closed eval still carded');
+});
+t('and the ribbon says where its money went',()=>{
+  const note=w.document.querySelector('#goalsRibbon .goal-closed-note');
+  assert.ok(note,'a closed account that just vanishes takes its P&L off screen unexplained');
+  assert.match(note.textContent,/Apex-4687-108/);
+});
 t('and its target no longer counts toward the eval ring',()=>{
   const c=evalCardText();
   assert(/3,?000/.test(c)&&!/6,?000/.test(c),

@@ -572,6 +572,11 @@ body::before{
 .ore-stage-t{font-size:12px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
 .ore-stage-s{font-size:11px;color:var(--fg3);font-weight:400}
 @media (max-width:640px){.ore-stage{flex-wrap:wrap;gap:6px}.ore-stage-s{flex-basis:100%}}
+.goal-closed-note{flex-basis:100%;font-size:10px;color:var(--fg3);line-height:1.6;
+  padding:7px 10px;margin-top:4px;border-radius:8px;background:var(--bg2);
+  border:1px solid var(--border)}
+.goal-closed-note strong{color:var(--gold)}
+.goal-closed-note span{display:block;color:var(--fg3);opacity:.75;font-family:var(--mono);margin-top:3px}
 .goal-sep{display:flex;align-items:center;align-self:stretch;padding:0 4px;flex:0 0 auto}
 .goal-sep span{font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;
   color:var(--fg3);writing-mode:vertical-rl;text-orientation:mixed;white-space:nowrap;
@@ -3997,7 +4002,17 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
   // A closed account's result is history, not part of what is being worked
   // toward. Its trades stay in the log and in Performance; they just stop
   // counting against the futures goal, the same way its card disappears.
-  const closedFut=real.filter(t=>t.module==='futures'&&!atAcctClosed(t.account));
+  // Whether a closed account counts was decided differently in four places:
+  // the Evaluations ring and the per-account cards dropped them, the Futures
+  // ring and the stats row kept them. So a blown PA account still showed a
+  // total while a closed eval had vanished, and the two never agreed.
+  //
+  // One rule now, and it is the rule the comment above always described: a
+  // closed account stops counting toward a goal, because there is no goal
+  // left to work toward. Its trades stay in the log and in Performance, and
+  // what it realised is stated under the ribbon rather than quietly dropped.
+  const onLive=t=>!atAcctClosed(t.account);
+  const closedFut=real.filter(t=>t.module==='futures'&&onLive(t));
   const futNet=closedFut.reduce((s,t)=>s+t.netPL,0);
   // What the evals are doing, kept separate so it can be shown without being
   // added to anything real.
@@ -4044,7 +4059,7 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
     .filter(n=>n&&String(n).trim()&&!atAcctClosed(n));
   const futPrior=futAcctNames.reduce((s,n)=>s+(priorMapR[n]||0),0);
   const modCards=MODULE_RINGS.filter(m=>scope==='futures'?m.k==='futures':m.k!=='futures').map(m=>{
-    const list=closed.filter(t=>t.module===m.k&&(incPaper||!isSim(t)));
+    const list=closed.filter(t=>t.module===m.k&&(incPaper||!isSim(t))&&onLive(t));
     const tgt=m.k==='futures'?(mgR.futures||personalGoal||0):(mgR[m.k]||0);
     if(!list.length&&!tgt)return null;
     let amount=list.reduce((s,t)=>s+t.netPL,0);
@@ -4059,17 +4074,39 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
   const evalCard=(scope==='futures'&&(closedEval.length||evalTarget))
     ? [{label:'Evaluations (sim)',amount:evalNet,target:evalTarget,color:'--gold'}]
     : [];
+  // Two cuts of the SAME closed trades -- once by trading area, once by
+  // account -- so each group sums to the same figure. Run together in one row
+  // they read as parallel buckets that ought to add up to something, which is
+  // how the same money gets counted twice by eye.
   const goals=[
+    ...(modCards.length?[{sep:'By area'}]:[]),
     ...modCards,
     ...evalCard,
+    ...(acctCards.length?[{sep:'By account \u2014 same trades, grouped differently'}]:[]),
     ...acctCards,
   ];
   el.innerHTML=goals.map(g=>{
+    if(g.sep)return`<div class="goal-sep"><span>${g.sep}</span></div>`;
     const pct=g.target>0?Math.min(100,Math.max(0,g.amount/g.target*100)):0;
     const r=24,circ=2*Math.PI*r,offset=circ*(1-pct/100);
     const cv=g.amount>=0?g.color:'--red';const cls=g.amount>=0?'pos':'neg';
     return`<div class="goal-card"><div class="goal-ring"><svg width="54" height="54" viewBox="0 0 54 54"><circle class="ring-bg" cx="27" cy="27" r="${r}"/><circle class="ring-fill" cx="27" cy="27" r="${r}" stroke="var(${cv})" stroke-dasharray="${circ}" stroke-dashoffset="${offset}"/></svg><div class="ring-pct" style="color:var(${cv})">${pct.toFixed(0)}%</div></div><div class="goal-info"><div class="goal-lbl">${g.label}</div><div class="goal-amt ${cls}">${$(g.amount)}</div><div class="goal-tgt">${g.target>0?'Goal: '+$(g.target):'No goal set'}</div></div></div>`;
   }).join('');
+
+  // Money in closed accounts is real and was earned; it just cannot move a
+  // goal. Stating it here is the difference between excluding it and hiding
+  // it -- the first time this ran, dropping closed accounts took $9,822 off
+  // the screen with nothing to say where it went.
+  const gone=closed.filter(t=>inScope(t)&&!onLive(t));
+  if(gone.length){
+    const names={};gone.forEach(t=>{names[t.account]=(names[t.account]||0)+t.netPL;});
+    const tot=gone.reduce((s,t)=>s+t.netPL,0);
+    const n=Object.keys(names).length;
+    el.insertAdjacentHTML('beforeend',
+      `<div class="goal-closed-note">${n} closed account${n===1?'':'s'} hold`
+      +`${n===1?'s':''} <strong>${$(tot)}</strong> realised \u2014 counted in Performance, `
+      +`not toward these goals<span>${Object.keys(names).sort().map(k=>k+' '+$(names[k])).join(' \u00b7 ')}</span></div>`);
+  }
 
   const sEl=document.getElementById(statsId);if(!sEl)return;
   // PA = Paid Account = real cash account → NOT excluded from cash totals
@@ -4078,7 +4115,9 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
   const cashOn=!!state.cashFilter;
   // Use account NAME as truth — not accountType field which can be wrong on import
   // Cash = not in eval/paper named sets AND not the literal 'Paper Trade' account
-  const scoped=closed.filter(inScope);
+  // The stats row sits under the goal rings and answers the same question,
+  // so it honours the same rule. Performance is where everything is counted.
+  const scoped=closed.filter(t=>inScope(t)&&onLive(t));
   const statBase=cashOn?scoped.filter(t=>!excludedSet.has(t.account)&&t.account!=='Paper Trade'):scoped;
   const statNet=statBase.reduce((s,t)=>s+t.netPL,0);
   const wins=statBase.filter(t=>t.netPL>0);
@@ -7584,16 +7623,31 @@ function ringCard(acctName,dayGoals){
     <text x="${cx}" y="${cy}" text-anchor="middle" dominant-baseline="middle"
       fill="${rc}" font-size="13" font-weight="700" font-family="monospace">${pctLbl}</text>
   </svg>`;
-  // today P&L line
+  // Two different periods used to sit on this card with neither named: the
+  // big number is TODAY, the chip below is the whole imported range. Reading
+  // the chip as a running total is the obvious mistake, so both say so.
+  const lastDay=txn&&txn.days&&txn.days.length
+    ?txn.days.map(d=>d.date).sort().slice(-1)[0]:'';
   const pnlLine=todayPnl!=null
     ?`<div style="font-size:14px;font-weight:800;color:${todayPnl>=0?'#14b8a6':'#ef4444'}">${todayPnl>=0?'+':''}\$${todayPnl.toFixed(2)}</div>`
-    :`<div style="font-size:11px;color:var(--fg3)">No data today</div>`;
+      +`<div style="font-size:8px;color:var(--fg3);letter-spacing:.06em">TODAY</div>`
+    :`<div style="font-size:11px;color:var(--fg3)">No trades today</div>`
+      +(lastDay?`<div style="font-size:8px;color:var(--fg3)">last: ${lastDay}</div>`:'');
   // goal line
   const goalLine=goal>0
     ?`<div style="font-size:9px;color:var(--fg3)">Goal: \$${goal.toLocaleString()}</div>`
     :`<div style="font-size:9px;color:var(--fg3)">No goal set</div>`;
-  // period chip
-  const chip=txn?`<div style="margin-top:5px;font-size:9px;padding:2px 7px;border-radius:10px;border:1px solid ${txn.totalNet>=0?'#22c55e':'#ef4444'};color:${txn.totalNet>=0?'#22c55e':'#ef4444'};cursor:pointer" onclick="showScreen('spy');setTimeout(()=>{showSpyTab('orders');const s=document.getElementById('txn-acct-select');if(s){s.value='${txn.acctName.replace(/'/g,"\\'")}';renderTransactionJournal();}},60)">📊 ${txn.totalNet>=0?'+':''}\$${txn.totalNet.toFixed(2)}</div>`:'';
+  // period chip. It used to read "$-3579.59": the minus came out of toFixed,
+  // landing after the dollar sign, with no thousands separator. $() does both
+  // properly and is what every other figure on the page goes through.
+  const chipDays=(txn&&txn.days&&txn.days.length)?txn.days.map(d=>d.date).sort():[];
+  const short=d=>String(d).replace(/^\d{4}-/,'').replace('-','/');
+  const chipPeriod=chipDays.length
+    ?(chipDays[0]===chipDays[chipDays.length-1]
+        ?short(chipDays[0])
+        :short(chipDays[0])+'\u2013'+short(chipDays[chipDays.length-1]))
+    :(txn&&txn.dateRange?String(txn.dateRange).replace(/(\d{4})-(\d{2})-(\d{2})/g,'$2/$3').replace(' to ','\u2013'):'imported');
+  const chip=txn?`<div style="margin-top:5px;font-size:9px;padding:2px 7px;border-radius:10px;border:1px solid ${txn.totalNet>=0?'#22c55e':'#ef4444'};color:${txn.totalNet>=0?'#22c55e':'#ef4444'};cursor:pointer" onclick="showScreen('spy');setTimeout(()=>{showSpyTab('orders');const s=document.getElementById('txn-acct-select');if(s){s.value='${txn.acctName.replace(/'/g,"\\'")}';renderTransactionJournal();}},60)">${chipPeriod} ${$(txn.totalNet)}</div>`:'';
   return`<div style="min-width:150px;flex:1;max-width:190px;background:var(--bg2);border:1px solid var(--border,#333);border-radius:10px;padding:12px 10px;text-align:center">
     ${svg}
     <div style="font-size:10px;font-weight:700;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:160px;margin:0 auto 2px" title="${acctName}">${acctName}</div>
@@ -13754,14 +13808,27 @@ function spyRenderFromTrades(acct){
       if(!sessions.length)return r;
       let net=0; sessions.forEach(t=>{net+=parseFloat(t.netPL)||0;});
       net=parseFloat(net.toFixed(2));
+      // The dates came through the sessions and were dropped here, so every
+      // caller got a total with no period attached and the ring chip could
+      // only call it "imported". A total nobody can date is not much of a
+      // total: two of them side by side look comparable when they are not.
+      const byDay={};
+      sessions.forEach(t=>{
+        if(!t.date)return;
+        byDay[t.date]=(byDay[t.date]||0)+(parseFloat(t.netPL)||0);
+      });
+      const days=Object.keys(byDay).sort().map(d=>({date:d,netPnl:byDay[d]}));
+      const dateRange=days.length?(days[0].date+' to '+days[days.length-1].date):'';
       if(r&&typeof r==='object'){
         const out=Object.assign({},r);
         out.totalNet=net;
         if(!out.acctName)out.acctName=acctName;
+        if(!out.days||!out.days.length)out.days=days;
+        if(!out.dateRange)out.dateRange=dateRange;
         out.fromSessions=true;
         return out;
       }
-      return{acctName:acctName,totalNet:net,fromSessions:true};
+      return{acctName:acctName,totalNet:net,days:days,dateRange:dateRange,fromSessions:true};
     };
   }
 
