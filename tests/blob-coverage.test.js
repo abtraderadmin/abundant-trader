@@ -37,6 +37,11 @@ const NO_TABLE = {
                  're-derivable — the levels as they stood when a trade was planned — is ' +
                  'snapshotted onto the trade itself and rides in its data{}',
   accounts:      'derived locally from the settings arrays; the accounts table is written from it',
+  stockClosed:   'the sold-position shelf, split out of the holdings pull: rows whose '+
+                 'closed_on is set. The durable copy IS the holdings table -- those rows '+
+                 'are kept, never deleted, because the cost basis is the year-end '+
+                 'write-off record. Mirroring it separately would be a second copy of '+
+                 'the same rows that could disagree with the first',
   settings:      'mirrored to user_settings / user_secrets, not a row table',
 };
 

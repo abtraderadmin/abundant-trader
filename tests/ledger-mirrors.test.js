@@ -18,13 +18,16 @@ const pass = m => console.log('  ok   ' + m);
 
 const grab = n => (html.match(new RegExp('(?:async )?function ' + n + '\\([\\s\\S]*?\\n\\}')) || [])[0];
 const names = ['atHash','atSigGet','atSigSet','atPushRows','atAcctId','atNum','atDate','atTs',
-               'atPushWithdrawals','atPushHoldings','atPushTransactions'];
+               'atPushWithdrawals','atPushHoldings','atPushTransactions',
+               // atPushHoldings closes out what a snapshot stopped listing
+               'atClosedPositionPlan','atMarkSoldHoldings','atLocalDay'];
 const src = names.map(grab);
 const missing = names.filter((n,i) => !src[i]);
 if (missing.length) { console.error('could not extract: ' + missing.join(', ')); process.exit(1); }
 
 function harness(state, store) {
   const sent = {};
+  const updates = {};
   const sandbox = {
     state,
     atUser: { id: 'u1' },
@@ -37,10 +40,21 @@ function harness(state, store) {
     atAccountIdByName: nm => ({ 'Alpha-0001': 'acct-1', 'Joint ACME-0002': 'acct-2' }[nm] || null),
     atSbReady: () => ({
       from(table) {
-        return { upsert(rows) { (sent[table] = sent[table] || []).push(...rows); return Promise.resolve({ error: null }); } };
+        // upsert writes rows; update closes out positions a snapshot stopped
+        // listing, and chains .eq/.is/.not before it is awaited.
+        const q = {
+          upsert(rows) { (sent[table] = sent[table] || []).push(...rows); return Promise.resolve({ error: null }); },
+          update(v) { q._set = v; q._f = []; return q; },
+          eq(k,v)  { q._f.push(['eq',k,v]);  return q; },
+          is(k,v)  { q._f.push(['is',k,v]);  return q; },
+          not(k,o,v){ q._f.push(['not',k,v]); return q; },
+          then(res){ (updates[table] = updates[table] || []).push({ set:q._set, filters:q._f }); return res({ error: null }); },
+        };
+        return q;
       },
     }),
     sent,
+    updates,
   };
   vm.createContext(sandbox);
   vm.runInContext(src.join('\n'), sandbox);

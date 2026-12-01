@@ -2672,7 +2672,7 @@ let state = {
 function loadState(){
   try{
     const raw=localStorage.getItem('at_v2');
-    if(raw){const s=JSON.parse(raw);state.settings={...state.settings,...(s.settings||{})};state.trades=s.trades||[];state.discoveries=s.discoveries||[];state.importQueue=s.importQueue||[];if(s.ore)state.ore=s.ore;state.classAnalysis=s.classAnalysis||{};state.classSessions=s.classSessions||[];state.stockHoldings=s.stockHoldings||{};state.portfolioOpen=s.portfolioOpen||{};state.transactionHistory=s.transactionHistory||{};state.withdrawals=s.withdrawals||[];state.archerWatchlist=s.archerWatchlist||[];state.archerRejects=s.archerRejects||[];state.accounts=s.accounts||[];state.levels=s.levels||{};state.alertSnapshots=s.alertSnapshots||[];}
+    if(raw){const s=JSON.parse(raw);state.settings={...state.settings,...(s.settings||{})};state.trades=s.trades||[];state.discoveries=s.discoveries||[];state.importQueue=s.importQueue||[];if(s.ore)state.ore=s.ore;state.classAnalysis=s.classAnalysis||{};state.classSessions=s.classSessions||[];state.stockHoldings=s.stockHoldings||{};state.stockClosed=s.stockClosed||{};state.portfolioOpen=s.portfolioOpen||{};state.transactionHistory=s.transactionHistory||{};state.withdrawals=s.withdrawals||[];state.archerWatchlist=s.archerWatchlist||[];state.archerRejects=s.archerRejects||[];state.accounts=s.accounts||[];state.levels=s.levels||{};state.alertSnapshots=s.alertSnapshots||[];}
   }catch(e){}
   // Seed known tax-deferred data for Jim account if not yet set
   _ensureTaxMaps();
@@ -2692,7 +2692,7 @@ function _ensureTaxMaps(){
   });
 }
 function saveState(){
-  try{localStorage.setItem('at_v2',JSON.stringify({settings:state.settings,trades:state.trades,discoveries:state.discoveries,importQueue:state.importQueue,ore:state.ore,classAnalysis:state.classAnalysis,classSessions:state.classSessions,stockHoldings:state.stockHoldings,portfolioOpen:state.portfolioOpen,transactionHistory:state.transactionHistory||{},withdrawals:state.withdrawals||[],archerWatchlist:state.archerWatchlist||[],archerRejects:state.archerRejects||[],accounts:state.accounts||[],levels:state.levels||{},alertSnapshots:state.alertSnapshots||[]}));}catch(e){}
+  try{localStorage.setItem('at_v2',JSON.stringify({settings:state.settings,trades:state.trades,discoveries:state.discoveries,importQueue:state.importQueue,ore:state.ore,classAnalysis:state.classAnalysis,classSessions:state.classSessions,stockHoldings:state.stockHoldings,stockClosed:state.stockClosed||{},portfolioOpen:state.portfolioOpen,transactionHistory:state.transactionHistory||{},withdrawals:state.withdrawals||[],archerWatchlist:state.archerWatchlist||[],archerRejects:state.archerRejects||[],accounts:state.accounts||[],levels:state.levels||{},alertSnapshots:state.alertSnapshots||[]}));}catch(e){}
   // localStorage stays the source of truth for the running app; the cloud copy
   // follows a couple of seconds behind. Never block a trade on the network.
   if(typeof atCloudQueue==='function')atCloudQueue();
@@ -7449,6 +7449,43 @@ function renderPortfolioHoldings(){
     ${(!onlyClass&&sumPaper.cnt)?sumTile('Paper',sumPaper,'var(--fg3)'):''}
   </div>`;
   html+=acqNote;
+
+  // Positions that left the snapshots. Kept because this is the year-end
+  // write-off list: what was held, at what cost, and when it went. The
+  // realised figure is not here -- a holdings snapshot never says what
+  // something sold for -- so it says so rather than implying a number.
+  const closedRows=[];
+  Object.keys(state.stockClosed||{}).forEach(function(an){
+    (state.stockClosed[an]||[]).forEach(function(p){
+      closedRows.push(Object.assign({__acct:an},p));
+    });
+  });
+  if(closedRows.length){
+    closedRows.sort(function(x,y){return (y.closedOn||'')<(x.closedOn||'')?-1:1;});
+    const cost=closedRows.reduce(function(n,p){return n+(parseFloat(p.totalCost)||0);},0);
+    const body='<table class="pf-table"><thead><tr>'
+      +'<th>Symbol</th><th>Account</th><th class="r">Qty</th>'
+      +'<th class="r">Cost basis</th><th class="r">Last marked</th><th>Gone by</th>'
+      +'</tr></thead><tbody>'
+      +closedRows.map(function(p){
+        return '<tr><td><strong>'+(p.symbol||'')+'</strong></td>'
+          +'<td style="font-size:10px;color:var(--fg3)">'+p.__acct+'</td>'
+          +'<td class="r">'+(p.qty!=null?p.qty:'—')+'</td>'
+          +'<td class="r">'+(p.totalCost!=null?$(p.totalCost):'—')+'</td>'
+          +'<td class="r">'+(p.value!=null?$(p.value):'—')+'</td>'
+          +'<td style="font-size:10px;color:var(--fg3)">'+(p.closedOn||'—')+'</td></tr>';
+      }).join('')
+      +'</tbody></table>'
+      +'<div style="font-size:10px;color:var(--fg3);line-height:1.6;margin-top:8px">'
+      +'These left a broker snapshot, so they are no longer held and are out of '
+      +'every total above. A snapshot never records what something sold for, so '
+      +'the realised gain or loss is not here \u2014 take it from your broker\u2019s '
+      +'Gains &amp; Losses file. "Last marked" is the final value seen while still held.'
+      +'</div>';
+    html+=atRollup('pf-closed','Closed positions',
+      closedRows.length+' sold',
+      'cost basis '+$(cost), body, false);
+  }
   // ── FILTER TABS ───────────────────────────────────────────
   const tabs=[
     {f:'all',lbl:'ALL'},
@@ -16591,6 +16628,9 @@ function atNameKeyedMaps(){
     ['accountBirthYear',s.accountBirthYear],['accountAnnualDist',s.accountAnnualDist],
     ['accountAnnualContrib',s.accountAnnualContrib],
     ['stockHoldings',state.stockHoldings],['portfolioOpen',state.portfolioOpen],
+    // Sold positions are the write-off record. Orphaning them on a rename
+    // would lose the cost basis exactly when it is needed.
+    ['stockClosed',state.stockClosed],
     ['transactionHistory',state.transactionHistory],
     // Futures risk config. Left out of this list until now, so renaming an
     // Apex account dropped its size, drawdown and contract ceiling and
@@ -17002,11 +17042,64 @@ async function atPushHoldings(){
       });
     });
   });
+  rows.forEach(function(r){ r.closed_on=null; });   // still held, so re-opened
   var a=await atPushRows('holdings','at_holdings_sig',rows,{data:{}});
   var b=await atPushRows('holding_snapshots','at_holdsnap_sig',snaps,{summary:{}});
-  return a&&b;
+  var t=await atMarkSoldHoldings(rows);
+  return a&&b&&t;
 }
 
+
+
+// A position that drops out of a broker snapshot has been sold. Two things
+// have to be true at once, and the first attempt at this got the second wrong:
+//
+//   1. It must stop counting toward what is held now. The push only ever sent
+//      positions that still exist, so a sold one was simply absent and its row
+//      kept deleted:false -- sell, re-import on the desktop, open the phone,
+//      and the pull handed the sold position straight back.
+//   2. It must NOT be thrown away. The cost basis, the quantity and the fact
+//      it was held are exactly what a year-end write-off is built from.
+//
+// So it is marked closed_on, not deleted. It leaves the portfolio totals and
+// stays on the books.
+//
+// Note what this does and does not know: a snapshot says what is held, never
+// at what price something left. closed_on dates the disappearance and
+// preserves the last cost basis -- the realised figure still comes from the
+// broker's Gains & Losses file.
+//
+// Two guards, because this writes to rows the push did not send:
+//   - only accounts in this push are touched, never one nothing is known about
+//   - only accounts that sent at least one position, so an import that parsed
+//     nothing cannot close out an entire account
+function atClosedPositionPlan(rows){
+  var keep={};
+  (rows||[]).forEach(function(r){
+    if(!r||!r.account_name||!r.symbol)return;
+    (keep[r.account_name]=keep[r.account_name]||[]).push(String(r.symbol).toUpperCase());
+  });
+  return Object.keys(keep).map(function(nm){
+    return {name:nm, held:keep[nm].filter(function(v,i,a){return a.indexOf(v)===i;})};
+  });
+}
+async function atMarkSoldHoldings(rows){
+  var c=(typeof atSbReady==='function')?atSbReady():null;
+  if(!c||!atUser)return true;
+  // The calendar day, not the futures session day: that one rolls at 17:00,
+  // which would date an evening import's sales to tomorrow.
+  var plan=atClosedPositionPlan(rows), day=atLocalDay();
+  for(var i=0;i<plan.length;i++){
+    var nm=plan[i].name, syms=plan[i].held;
+    var res=await c.from('holdings')
+      .update({closed_on:day, updated_at:new Date().toISOString()})
+      .eq('user_id',atUser.id).eq('account_name',nm)
+      .eq('deleted',false).is('closed_on',null)
+      .not('symbol','in','('+syms.map(function(x){return '"'+x+'"';}).join(',')+')');
+    if(res&&res.error){console.warn('[AT] closing sold holdings failed',nm,res.error);return false;}
+  }
+  return true;
+}
 
 // ── MIRRORS: opportunities · archer signals · class sessions/analysis ────
 // The last durable data that lived only in the blob.
@@ -17289,7 +17382,10 @@ async function atPullHoldings(){
         value:r.market_value, daysGain:r.days_gain, totalGain:r.total_gain,
         totalGainPct:r.total_gain_pct, totalCost:r.total_cost
       };
-      return {__id:String(r.id), __acct:atAcctNameTarget(r.account_name||''), __pos:o};
+      // closed_on is carried, not filtered out here: a sold position leaves
+      // the portfolio but stays on the books for cost basis at tax time.
+      return {__id:String(r.id), __acct:atAcctNameTarget(r.account_name||''),
+              __closed:r.closed_on||null, __pos:o};
     },
     idOf:function(o){return String(o.__id);}
   });
@@ -17316,7 +17412,14 @@ async function atPullHoldings(){
     next[sn.__acct]={acctName:sn.__acct, accountType:sn.accountType,
                      cash:sn.cash, ts:sn.ts, summary:sn.summary, positions:[]};
   });
-  pos.forEach(function(pr){
+  // Sold positions go to their own shelf. They are out of every portfolio
+  // total and still every bit as retrievable.
+  state.stockClosed={};
+  pos.filter(function(pr){return pr&&pr.__acct&&pr.__closed;}).forEach(function(pr){
+    var rec=Object.assign({},pr.__pos,{closedOn:pr.__closed});
+    (state.stockClosed[pr.__acct]=state.stockClosed[pr.__acct]||[]).push(rec);
+  });
+  pos.filter(function(pr){return !pr||!pr.__closed;}).forEach(function(pr){
     if(!pr||!pr.__acct)return;
     if(!next[pr.__acct]){
       // A position with no snapshot still beats losing it.
