@@ -104,5 +104,30 @@ t('no section at all when nothing has been sold',()=>{
   assert(!/Closed positions/.test(d.getElementById('stockPortfolioPanel').innerHTML));
 });
 
+console.log('\nthe importer that records a sale is where the sales are');
+t('Gains & Losses sits on the Portfolio tab',()=>{
+  seed();
+  const b=d.getElementById('cfg-gl-block');
+  assert.ok(b,'importer never mounted');
+  assert.ok(b.closest('#stockPortfolioPanel'),
+    'it used to mount above the SPY orders journal -- three levels into a tab '
+    +'nobody opens to do stock work, so importing stock sales had no visible home');
+  assert.match(b.textContent,/GAINS & LOSSES/i);
+});
+t('it survives the portfolio re-rendering over it',()=>{
+  seed();
+  w.renderAll();
+  const b=d.getElementById('cfg-gl-block');
+  assert.ok(b&&b.closest('#stockPortfolioPanel'),'lost on the next render');
+});
+t('it offers the real accounts, not just "a different account"',()=>{
+  seed();
+  const sel=d.getElementById('cfg-gl-acct');
+  assert.ok(sel,'no account picker');
+  const vals=[...sel.options].map(o=>o.value);
+  assert.ok(vals.length>1,'only the fallback option: '+vals.join(','));
+  assert.ok(vals.indexOf('C1')>=0,'the held account is missing');
+});
+
 console.log(fail?'\n'+fail+' failure(s)':'\nall checks passed');
 process.exit(fail?1:0);

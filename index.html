@@ -4522,7 +4522,8 @@ function renderPerf(){
 
   if(!filtered.length){
     html+=`<div class="empty-state"><div class="empty-icon">🔍</div><div class="empty-text">No trades for this filter</div><div class="empty-sub">Try a different account or module.</div></div>`;
-    el.innerHTML=html;return;
+    el.innerHTML=html;
+    return;
   }
 
   // Equity curve
@@ -7462,6 +7463,7 @@ function renderPortfolioHoldings(){
   let html='';
   html+=ringsHtml;
   html+=staleBar;
+  html+='<div id="cfg-gl-host"></div>';
   html+=`<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
     ${sumTile('All Accounts · positions',sumAll,'var(--fg)')}
     ${(!onlyClass&&sumLong.cnt)?sumTile('Long-Term',sumLong,'var(--blue)'):''}
@@ -7619,6 +7621,9 @@ function renderPortfolioHoldings(){
   });
   html+=`<div style="margin-bottom:16px"><button onclick="importPortfolioCSV()" style="font-size:11px;padding:5px 14px;border-radius:12px;border:1px dashed var(--border);cursor:pointer;background:transparent;color:var(--fg3)">+ Import Another Account</button></div>`;
   el.innerHTML=html;
+  // This render replaces the host, taking the mounted panel with it, so the
+  // importer is re-homed here rather than only once at boot.
+  try{spyGLPanelEl();}catch(e){}
 }
 
 function posClass(p){
@@ -13626,16 +13631,28 @@ function spySessRender(){
 
 function spyGLPanelEl(){
   let el=document.getElementById('cfg-gl-block');
-  if(el){spyGLFillAccounts();return el;}
-  // Above the orders journal, not under it — once real transaction rows fill
-  // that list, anything below the header is effectively gone.
-  const head=document.getElementById('spy-orders-hd');
-  const anchor=head
+  const host=document.getElementById('cfg-gl-host');
+  if(el){
+    // Boot runs before the Portfolio tab has rendered its slot, so the panel
+    // lands on the SPY fallback first. Without this it stays there forever,
+    // because the function returns here on every later call.
+    if(host&&el.parentNode!==host){host.appendChild(el);el.dataset.host='portfolio';}
+    spyGLFillAccounts();
+    return el;
+  }
+  // This importer records closed positions in stock, options AND spy, which
+  // is the whole year-end write-off record. It lived above the SPY orders
+  // journal, three levels down a tab nobody opens to do stock work, so
+  // "import my stock sales" had no visible home at all. It sits on the
+  // Portfolio tab now, next to the closed positions it produces.
+  const anchor=document.getElementById('cfg-gl-host')
+            || document.getElementById('spy-orders-hd')
             || document.getElementById('txn-bridge-preview')
             || document.getElementById('cfg-fee-block');
   if(!anchor||!anchor.parentNode)return null;
   el=document.createElement('div');
   el.id='cfg-gl-block';
+  el.dataset.host=anchor.id==='cfg-gl-host'?'portfolio':'spy';
   el.style.cssText='margin:14px 0;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--s2)';
   el.innerHTML='<div style="font-size:12px;font-weight:700;letter-spacing:.04em;color:#a855f7;margin-bottom:5px">📄 IMPORT GAINS &amp; LOSSES <span style="font-weight:400;color:var(--fg3);letter-spacing:0">— closed positions, already matched</span></div>'
     +'<div style="font-size:11px;color:var(--fg3);line-height:1.6;margin-bottom:9px">Faster and safer than the fills export: positions arrive already paired buy to sell, and the figures are net of commissions. Pull a date range rather than single days.</div>'
@@ -13648,8 +13665,9 @@ function spyGLPanelEl(){
     +'</div>'
     +'<textarea id="cfg-gl-text" rows="3" spellcheck="false" placeholder="…or paste the CSV here" oninput="spyGLPreview()" style="width:100%;box-sizing:border-box;resize:vertical;font-family:var(--mono);font-size:10px;padding:8px;border-radius:7px;border:1px solid var(--border2);background:var(--surface);color:var(--fg)"></textarea>'
     +'<div id="cfg-gl-out" style="margin-top:8px"></div>';
-  if(head)anchor.parentNode.insertBefore(el,anchor);          // before the header
-  else anchor.parentNode.insertBefore(el,anchor.nextSibling);  // fallback: after it
+  if(anchor.id==='cfg-gl-host')anchor.appendChild(el);        // its own slot
+  else if(anchor.id==='spy-orders-hd')anchor.parentNode.insertBefore(el,anchor);
+  else anchor.parentNode.insertBefore(el,anchor.nextSibling);
   spyGLFillAccounts();
   return el;
 }
