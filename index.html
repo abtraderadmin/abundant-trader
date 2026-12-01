@@ -4109,8 +4109,9 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
     const n=Object.keys(names).length;
     el.insertAdjacentHTML('beforeend',
       `<div class="goal-closed-note">${n} closed account${n===1?'':'s'} hold`
-      +`${n===1?'s':''} <strong>${$(tot)}</strong> realised \u2014 counted in Performance, `
-      +`not toward these goals<span>${Object.keys(names).sort().map(k=>k+' '+$(names[k])).join(' \u00b7 ')}</span></div>`);
+      +`${n===1?'s':''} <strong>${$(tot)}</strong> on the record \u2014 not money you can draw on `
+      +`and not in any total here. Pick the account in Performance to see its history.`
+      +`<span>${Object.keys(names).sort().map(k=>k+' '+$(names[k])).join(' \u00b7 ')}</span></div>`);
   }
 
   const sEl=document.getElementById(statsId);if(!sEl)return;
@@ -7458,6 +7459,10 @@ function renderPortfolioHoldings(){
       <span>${stale?'⚠':'✓'}</span>
       <span>Prices as of <strong>${oldest.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}</strong>${
         stale?` — <strong>${ageDays} day${ageDays===1?'':'s'} old</strong>. Values and day gains below are not live; re-import before sizing anything off them.`:'.'}</span>
+      ${stale?`<button onclick="importPortfolioCSV()" style="margin-left:auto;flex:0 0 auto;
+        font-size:11px;font-weight:700;padding:4px 12px;border-radius:12px;cursor:pointer;
+        border:1px solid var(--red);background:var(--s2);color:var(--red)"
+        >&#11014; Import portfolio CSV</button>`:''}
     </div>`:'';
 
   // When one class holds everything, its tile repeats the All Accounts tile
@@ -7472,6 +7477,18 @@ function renderPortfolioHoldings(){
   let html='';
   html+=ringsHtml;
   html+=staleBar;
+  // The only way in used to be a grey "Update" on an account header or a
+  // dashed button below every holding -- a long scroll past 39 rows. The
+  // import is the first thing you do on this tab, so it is at the top of it.
+  html+='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px">'
+    +'<button onclick="importPortfolioCSV()" style="font-size:11px;font-weight:700;'
+      +'padding:6px 14px;border-radius:12px;border:1px solid var(--blue);'
+      +'background:var(--blue-bg);color:var(--blue);cursor:pointer">'
+      +'&#11014; Import portfolio CSV</button>'
+    +'<span style="font-size:10px;color:var(--fg3)">positions and cash for one account '
+      +'&mdash; the broker\u2019s Portfolio download. Gains &amp; Losses is a different file; '
+      +'paste that below.</span>'
+  +'</div>';
   html+='<div id="cfg-gl-host"></div>';
   html+=`<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
     ${sumTile('All Accounts · positions',sumAll,'var(--fg)')}
@@ -15785,7 +15802,9 @@ function apexRender(){
       +'</div>'
       +'<div'+(shutOpen?'':' hidden')+'>'
       +'<div style="font-size:11px;color:var(--fg3);margin-bottom:7px">Kept for the record, '
-      +'still in the trade log and in Performance. Set the status back to Active to reopen one.</div>'
+      +'A blown funded account is gone \u2014 whatever it made is not money you can '
+      +'draw on, and none of it counts toward any total. Kept here and in the trade '
+      +'log as a record. Set the status back to Active to reopen one.</div>'
       +shut.map(function(nm){
           var e=apexEval(nm), c=apexCfg(nm);
           var label=AT_ACCT_STATUS[atAcctStatus(nm)]||'Closed';
