@@ -27,9 +27,15 @@ t('every options service lands on the same ruleset',()=>{
   ['options_sub_1','options_sub_2','options_sub_3'].forEach(s=>
     assert.strictEqual(w.atRulesetOf({source:s}),'options',s+' must not need rules of its own'));
 });
-t('the stock services share the stock ruleset',()=>{
-  ['acorn_wealth','motley_fool','class_analysis','analyzer'].forEach(s=>
+t('the services that publish levels share the stock ruleset',()=>{
+  ['acorn_wealth','class_analysis','analyzer'].forEach(s=>
     assert.strictEqual(w.atRulesetOf({source:s}),'stock'));
+});
+t('Motley Fool does not, because it publishes no levels',()=>{
+  // It used to sit in this list. Fool gives a thesis with no entry, stop or
+  // target, so under the stock rules every rec fails on a missing R:R and
+  // none can be sized by risk-to-stop.
+  assert.strictEqual(w.atRulesetOf({source:'motley_fool'}),'fool');
 });
 t('SPY keeps its own system',()=>{
   assert.strictEqual(w.atRulesetOf({source:'spy_system'}),'spy');

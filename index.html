@@ -10870,6 +10870,15 @@ const AT_RULESETS={
   stock  :{label:'Stock',   desc:'Entry/stop/target, risk budget, capital ceiling, R:R gate.'},
   options:{label:'Options', desc:'Halfway strike, expiry from ATR, premium as max loss.'},
   spy    :{label:'SPY',     desc:'Its own system — kept separate from the other stock rules.'},
+  // Motley Fool publishes a thesis, not a trade: no entry, no stop, no
+  // target. Grading it against the stock ruleset would fail every one of
+  // them on a missing R:R, and sizing by risk-to-stop is impossible when
+  // there is no stop. So it is sized by capital and judged on conviction
+  // and horizon, and an R:R gate is simply not applied.
+  fool   :{label:'Long-term thesis',
+           desc:'No stop published. Sized by capital, not risk-to-stop. No R:R gate; '
+               +'set your own stop to bring one under the stock rules.',
+           noLevels:true, sizeBy:'capital', rrGate:false},
   futures:{label:'Futures', desc:'Prop-firm drawdown, contract cap, consistency, lockouts.'}
 };
 const AT_SOURCES={
@@ -10882,7 +10891,7 @@ const AT_SOURCES={
   acorn_alerts :{label:'Acorn alerts table', ruleset:'stock'},
   spy_system   :{label:'SPY system',    ruleset:'spy'},
   class_analysis:{label:'Class trade analysis', ruleset:'stock'},
-  motley_fool  :{label:'Motley Fool',   ruleset:'stock'},
+  motley_fool  :{label:'Motley Fool',   ruleset:'fool'},
   // Selectable in the importer but unregistered until now, so every idea from
   // them fell through to the stock ruleset. For the two options services that
   // is the wrong book of rules on an options trade.

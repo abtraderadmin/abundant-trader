@@ -165,6 +165,19 @@ t('and the three Acorn formats share one ruleset',()=>{
   ['acorn_wealth','acorn_setups','acorn_alerts'].forEach(v=>
     assert.strictEqual(w.atRulesetOf({source:v}),'stock',v));
 });
+t('Motley Fool gets its own ruleset, not Acorn\u2019s',()=>{
+  assert.strictEqual(w.atRulesetOf({source:'motley_fool'}),'fool',
+    'Fool publishes a thesis with no entry, stop or target; under the stock '
+    +'rules every rec fails on a missing R:R and none of them can be sized');
+  assert.notStrictEqual(w.atRulesetOf({source:'motley_fool'}),
+                        w.atRulesetOf({source:'acorn_wealth'}));
+});
+t('and that ruleset says it has no levels and no R:R gate',()=>{
+  const r=JSON.parse(w.eval('JSON.stringify(AT_RULESETS.fool)'));
+  assert.strictEqual(r.noLevels,true);
+  assert.strictEqual(r.rrGate,false);
+  assert.strictEqual(r.sizeBy,'capital');
+});
 t('the options services get the options ruleset, not stock',()=>{
   ['trading_indicators','mbg'].forEach(v=>
     assert.strictEqual(w.atRulesetOf({source:v}),'options',
