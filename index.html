@@ -2886,6 +2886,34 @@ function atRiskBudgetNote(over){
 // honest blank into a confident wrong total. Positions without stops are
 // counted and reported separately, because "six open positions whose risk
 // cannot be measured" is itself the thing worth knowing.
+// A plan has to agree with its own direction before any number derived from it
+// means anything. Risk was computed as |entry - stop| in every engine, and an
+// absolute difference is positive whichever side the stop sits on -- so a LONG
+// with the stop ABOVE entry passed the Governor reading "Risk $190.00", for a
+// trade that is stopped out the instant it is entered. A target on the losing
+// side was worse: it produced a healthy-looking R:R out of a reward that is
+// actually a loss.
+//
+// Returns null when the plan is coherent, or the reason it is not. Checked
+// before the risk cap, because a plan that contradicts itself cannot be fixed
+// by trading less of it.
+function atPlanFault(dir,entry,stop,target){
+  var e=parseFloat(entry), st=parseFloat(stop), t=parseFloat(target);
+  if(!(e>0))return null;                 // nothing to judge yet
+  var long=String(dir||'LONG').toUpperCase()!=='SHORT';
+  var side=long?'long':'short';
+  if(st>0){
+    if(st===e)return 'Stop equals entry \u2014 there is no risk to size against.';
+    if(long?(st>e):(st<e))
+      return 'Stop '+(long?'above':'below')+' entry on a '+side
+            +' \u2014 that trade is stopped out the moment it is entered.';
+  }
+  if(t>0&&(long?(t<=e):(t>=e)))
+    return 'Target '+(long?'below':'above')+' entry on a '+side
+          +' \u2014 the reward is a loss.';
+  return null;
+}
+
 function atPortfolioRisk(){
   const b=atRiskBudget();
   const pct=parseFloat((state.settings||{}).maxPortfolioRiskPct)||0;
@@ -3269,7 +3297,9 @@ function recalcF(){
     let rr=0,maxP=0,t1P=0,grossPL=0,netPL=0;
 
     // Governor risk check
-    if(totalRisk>maxAllowed){govOk=false;govMsg=`⚠ BLOCK: Risk ${$(totalRisk)} exceeds max ${$(maxAllowed)}. Reduce contracts or tighten stop.`;}
+    const planFault=atPlanFault(state.fDir,entry,stop,target);
+    if(planFault){govOk=false;govMsg='⚠ BLOCK: '+planFault;}
+    else if(totalRisk>maxAllowed){govOk=false;govMsg=`⚠ BLOCK: Risk ${$(totalRisk)} exceeds max ${$(maxAllowed)}. Reduce contracts or tighten stop.`;}
     else{govOk=true;govMsg=`✓ PASS: Risk ${$(totalRisk)} ≤ ${$(maxAllowed)}.`;}
 
     if(target){
@@ -3351,7 +3381,9 @@ function recalcS(){
       : '% Risk — set account value';
     let rr=0,maxP=0,t1P=0,grossPL=0,netPL=0;
 
-    if(totalRisk>maxAllowed){govOk=false;govMsg=`⚠ BLOCK: Risk ${$(totalRisk)} exceeds max ${$(maxAllowed)}. Reduce shares or tighten stop.`;}
+    const planFault=atPlanFault(state.sDir,entry,stop,target);
+    if(planFault){govOk=false;govMsg='⚠ BLOCK: '+planFault;}
+    else if(totalRisk>maxAllowed){govOk=false;govMsg=`⚠ BLOCK: Risk ${$(totalRisk)} exceeds max ${$(maxAllowed)}. Reduce shares or tighten stop.`;}
     else{govOk=true;govMsg=`✓ PASS: Risk ${$(totalRisk)} ≤ ${$(maxAllowed)}.`;}
 
     if(target){
@@ -3424,6 +3456,8 @@ function saveFTrade(){
   const target=parseFloat(document.getElementById('f-target').value);
   const ctrs=parseInt(document.getElementById('f-contracts').value);
   if(!instKey||!entry||!stop||!target||!ctrs){toast('Fill required fields: instrument, entry, stop, target, contracts.','err');return;}
+  var _f=atPlanFault(state.fDir,entry,stop,target);
+  if(_f){toast('Not logged \u2014 '+_f,'err',9000);return;}
   const inst=INSTRUMENTS[instKey];const dir=state.fDir==='LONG'?1:-1;
   const exit=parseFloat(document.getElementById('f-exit').value)||null;
   const feesA=parseFloat(document.getElementById('f-fees-actual').value)||0;
@@ -3460,6 +3494,10 @@ function saveSTrade(){
   const target=parseFloat(document.getElementById('s-target').value);
   const shares=parseInt(document.getElementById('s-shares').value);
   if(!ticker||!entry||!stop||!target||!shares){toast('Fill required fields: ticker, entry, stop, target, shares.','err');return;}
+  // The Governor already shows this on the panel; refuse the save too, so an
+  // incoherent plan cannot reach the journal and skew the record it feeds.
+  var _f=atPlanFault(state.sDir,entry,stop,target);
+  if(_f){toast('Not logged \u2014 '+_f,'err',9000);return;}
   const acctSel=document.getElementById('s-account').value;
   const acctName=acctSel==='__paper__'?'Paper Trade':acctSel;
   const acctType=acctSel==='__paper__'?'paper':'cash';
@@ -3850,7 +3888,20 @@ function recalcO(){
   // Governor check — long options: max loss = net cost
   const govEl = document.getElementById('oGovMsg');
   const accBal = parseFloat(state.settings?.stockOptionsAccountValue)||0;
-  if(!net){
+  // The expected move is |target - now|, so a bullish play with the underlying
+  // target BELOW today's price produced a positive estimated profit and the
+  // Governor read "Within rules". Max loss really is the premium either way,
+  // which is why the risk check could not catch it -- the plan is incoherent,
+  // not oversized.
+  const _bull=(state.oDir||'BULLISH')!=='BEARISH';
+  const optFault=(priceNow>0&&priceTgt>0&&(_bull?(priceTgt<=priceNow):(priceTgt>=priceNow)))
+    ? 'Price target '+(_bull?'at or below':'at or above')+' today\u2019s price on a '
+      +(_bull?'bullish':'bearish')+' play \u2014 this plan loses if it works.'
+    : null;
+  if(optFault){
+    govEl.textContent = '\u26D4 BLOCKED \u2014 '+optFault;
+    govEl.style.color = 'var(--red)';
+  } else if(!net){
     govEl.textContent = 'Enter cost, contracts + target to see Governor check.';
     govEl.style.color = 'var(--fg2)';
   } else if(!accBal){
@@ -3901,6 +3952,15 @@ function saveOTrade(){
   const acctNameO=acctSelO==='__paper__'?'Paper Trade':acctSelO;
   const acctTypeO=acctSelO==='__paper__'?'paper':'cash';
   const cost=gv('o-cost');const contracts=gv('o-contracts');const commission=gv('o-commission');
+  // Same guard as the panel: an incoherent plan must not reach the journal.
+  var _pn=gv('o-price-now'), _pt=gv('o-price-target');
+  var _bull=(state.oDir||'BULLISH')!=='BEARISH';
+  if(_pn>0&&_pt>0&&(_bull?(_pt<=_pn):(_pt>=_pn))){
+    toast('Not logged \u2014 price target '+(_bull?'at or below':'at or above')
+      +' today\u2019s price on a '+(_bull?'bullish':'bearish')
+      +' play. Fix the target or the direction.','err',9000);
+    return;
+  }
   const gross=cost*100*contracts;const net=gross+commission;
   const expiry=gs('o-expiry');
   const ms=new Date(expiry+' 00:00:00')-new Date();
@@ -5498,10 +5558,17 @@ function tradeKey(t){
   return `${acct}|${dt}|${time}|${inst}|${entry}`;
 }
 function addWithdrawal(){
-  const date=document.getElementById('wd-date').value;
-  const account=document.getElementById('wd-acct').value;
-  const amount=parseFloat(document.getElementById('wd-amt').value);
-  const note=(document.getElementById('wd-note').value||'').trim();
+  // The withdrawal panel is part of the Performance render, and that render has
+  // an empty state: filter down to no closed trades and these four fields are
+  // not on the page. Reading .value off null threw an uncaught TypeError.
+  var _f=function(id){return document.getElementById(id);};
+  if(!_f('wd-date')||!_f('wd-acct')||!_f('wd-amt')){
+    toast('Open Performance to log a withdrawal.','warn');return;
+  }
+  const date=_f('wd-date').value;
+  const account=_f('wd-acct').value;
+  const amount=parseFloat(_f('wd-amt').value);
+  const note=((_f('wd-note')||{}).value||'').trim();
   if(!date||!account||!amount||amount<=0){toast('Fill in date, account and amount.','warn');return;}
   if(!state.withdrawals)state.withdrawals=[];
   state.withdrawals.push({id:Date.now().toString(36),date,account,amount,note});
@@ -10241,12 +10308,45 @@ function oreDiscoveryToStock(id){
     setV('s-entry',sc.entry);
     setV('s-stop',sc.stop);
     setV('s-target',sc.target);
-    setV('s-shares',sc.shares);
+    // Size against TODAY'S cap, not the one in force when the row was saved.
+    // Rows imported before the sizing fix carry pre-fix share counts -- ANIX
+    // sat on the watchlist with 2,393 shares, $1,196 of risk against a $200
+    // cap. The Governor blocks that at the form, so nothing could be logged,
+    // but handing over a number that is certain to be blocked is not a plan.
+    // Re-sized here, and said out loud, rather than quietly carried.
+    var _shares=sc.shares, _resized=false;
+    try{
+      var _rps=Math.abs(parseFloat(sc.entry)-parseFloat(sc.stop));
+      var _cap=(typeof atRiskBudget==='function'?atRiskBudget().budget:0)
+               ||state.settings.maxLossPerTrade||0;
+      if(_rps>0&&_cap>0){
+        var _fit=Math.floor(_cap/_rps);
+        if(!(_shares>0)||_shares>_fit){ _shares=_fit>0?_fit:null; _resized=(_shares!==sc.shares); }
+      }
+    }catch(e){}
+    setV('s-shares',_shares);
     setV('s-regime',d.condition||'');
     setV('s-setup',d.setup||'');
     if(typeof autoFillTargets==='function')autoFillTargets();
     if(typeof recalcS==='function')recalcS();
-    toast('Plan loaded from the watchlist — check the levels are still valid before logging.','ok',7000);
+    // The analyzer and the Fool ruleset publish no stop, so the form arrives
+    // unsizeable. Saying which field is missing beats a form that silently
+    // will not compute.
+    var _msg, _tone='ok', _ms=7000;
+    if(!(parseFloat(sc.stop)>0)){
+      _msg=(d.ticker||'')+': entry and target loaded. No stop was published with '
+          +'this idea \u2014 set one and the size and R:R follow.';
+      _tone='warn'; _ms=9000;
+    }else if(_resized){
+      _msg=(d.ticker||'')+': levels loaded, size cut to '+_shares+' share'
+          +(_shares===1?'':'s')+' to stay inside your risk cap. Check the levels '
+          +'are still valid before logging.';
+      _tone='warn'; _ms=9000;
+    }else{
+      _msg='Plan loaded from the watchlist \u2014 check the levels are still valid '
+          +'before logging.';
+    }
+    toast(_msg,_tone,_ms);
   },110);
 }
 
@@ -10972,11 +11072,14 @@ function oreDupCheck(ticker, direction){
   return state.discoveries.find(d=>{
     if((d.ticker||'').toUpperCase()!==(ticker||'').toUpperCase()) return false;
     if(d.direction && direction && d.direction!==direction) return false;
-    // oreSaveDiscovery writes 'watch' | 'skipped' | 'rejected', so the old
-    // ['watching','active'] list never matched and duplicates slipped through.
-    // 'skipped'/'rejected' are deliberately not duplicates — a setup you passed
-    // on before can legitimately come back.
-    return ['watch','watching','active'].indexOf(d.status||'')>=0;
+    // Every status counts as the same setup, including one you rejected.
+    // Treating 'rejected' as "not a duplicate" was meant to let a setup you
+    // passed on come back -- but Acorn republishes the same unchanged idea week
+    // after week, so it came back as a THIRD row rather than as the same row
+    // reactivated. RWM, BAC and URGN each ended up with three copies, and their
+    // statuses drifted apart: the same setup showed as rejected and on watch at
+    // once. A setup coming back is this row changing, not a new row.
+    return !d.deleted;
   })||null;
 }
 
@@ -11843,9 +11946,14 @@ function oreParseAlerts(){
   state.importQueue=parsed;
   saveState();
   oreRenderQueue();
+  // "already watching" now that a rejected setup also matches: count the ones
+  // actually on watch separately from the ones carried under another status.
   const dupCount=parsed.filter(x=>x.isDuplicate).length;
+  const watchingCount=parsed.filter(x=>x.isDuplicate&&x.existingDiscovery
+    &&['watch','watching','active'].indexOf(x.existingDiscovery.status||'')>=0).length;
   const srcLabel=(service||'').replace(/_/g,' ');
-  statusEl.textContent=`✓ ${parsed.length} ticker${parsed.length!==1?'s':''} from ${srcLabel} (${mode}) — ${parsed.length-dupCount} new, ${dupCount} already watching.`;
+  statusEl.textContent=`✓ ${parsed.length} ticker${parsed.length!==1?'s':''} from ${srcLabel} (${mode}) — ${parsed.length-dupCount} new, ${watchingCount} already watching`
+    +(dupCount>watchingCount?`, ${dupCount-watchingCount} seen before under another status`:'')+'.';
 }
 
 // ── ACORN REVIEW CARDS ───────────────────────────────────────────────────
@@ -11974,7 +12082,15 @@ function oreQueueRow(item,q){
     else flags+=tag('NOT TRIGGERED','var(--green)','var(--green-bg)','Still waiting on its entry — the levels are live');
     if(!m.valid) flags+=tag('STOP PAST ENTRY','var(--red)','var(--red-bg)','Acorn raised this stop after the idea ran. It is not an entry stop, so nothing can be sized from it.');
     if(item.stopUpdatedOn) flags+=tag('STOP UPDATED '+item.stopUpdatedOn.toUpperCase(),'var(--fg3)','var(--s2)','Acorn changed the stop on this date');
-    if(item.isDuplicate) flags+=tag('ALREADY WATCHING','var(--blue)','var(--s2)','This ticker is already in your discoveries');
+    if(item.isDuplicate){
+      var ds=(item.existingDiscovery&&item.existingDiscovery.status)||'';
+      var onWatch=['watch','watching','active'].indexOf(ds)>=0;
+      flags+=tag(onWatch?'ALREADY WATCHING':'SEEN BEFORE ('+(ds||'no status').toUpperCase()+')',
+        'var(--blue)','var(--s2)',
+        onWatch?'Already on your watchlist — deciding here updates that row'
+               :'You saw this setup before and marked it '+(ds||'nothing')
+                +'. Deciding here updates that row rather than adding another.');
+    }
 
     return '<div style="border:1px solid '+(m.valid?'var(--border)':'var(--red)')+';border-radius:10px;padding:12px 14px;margin-bottom:10px;background:var(--bg2)">'
       +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">'
@@ -12158,8 +12274,14 @@ function oreQueueDecision(i,status){
   var item=(state.importQueue||[])[i]; if(!item)return;
   var m=oreQueueMath(item);
   if(!Array.isArray(state.discoveries))state.discoveries=[];
-  state.discoveries.unshift({
-    id:Date.now(),
+  // The same setup must not become a second row. The bulk-add path already
+  // honoured this through addAnyway; these per-row Watch/Reject buttons did
+  // not, so every re-import of an unchanged Acorn idea grew the list and left
+  // two copies that could disagree about whether it was rejected.
+  var prior=oreDupCheck(item.ticker,item.direction);
+  var priorAt=prior?state.discoveries.indexOf(prior):-1;
+  var rec={
+    id:(prior&&prior.id!=null)?prior.id:Date.now(),
     ticker:item.ticker,
     // The market price when known. This used to be the entry level under a
     // name that reads as "what it trades at", which is the sort of thing you
@@ -12187,7 +12309,13 @@ function oreQueueDecision(i,status){
     triggered:!!item.triggered, hitTarget:!!item.hitTarget,
     statusDate:item.statusDate||'',
     note:(item.headerNote||'')+(item.dropped?' · dropped by Acorn':'')
-  });
+  };
+  // First seen stays the first time, so a setup carried for weeks does not
+  // read as new every time the report repeats it.
+  if(prior&&prior.firstSeen)rec.firstSeen=prior.firstSeen;
+  else if(prior&&prior.analysisDate)rec.firstSeen=prior.analysisDate;
+  if(priorAt>=0){ state.discoveries.splice(priorAt,1); }
+  state.discoveries.unshift(rec);
   state.importQueue.splice(i,1);
   saveState();
   if(typeof renderDiscoveries==='function'){try{renderDiscoveries();}catch(e){}}
@@ -17117,6 +17245,14 @@ async function atPushRows(table,sigKey,rows,tombstoneExtra){
       {id:id,user_id:atUser.id,deleted:true,updated_at:new Date().toISOString()},
       tombstoneExtra||{}));
   });
+  // Tombstoning every mirrored id from a push that sent nothing is the shape of
+  // a collection that failed to load, not of a real deletion. The callers that
+  // can never legitimately empty out guard against it themselves; this says so
+  // out loud for the ones that can, so it is not silent if it happens again.
+  if(!rows.length&&changed.length>1){
+    console.warn('[AT] '+table+': push sent no rows and is tombstoning all '
+                 +changed.length+' mirrored rows');
+  }
   if(!changed.length)return true;
   for(var i=0;i<changed.length;i+=200){
     var res=await c.from(table).upsert(changed.slice(i,i+200),{onConflict:'id'});
@@ -17172,6 +17308,13 @@ async function atPushWithdrawals(){
 
 async function atPushHoldings(){
   if(!atUser||!state.stockHoldings)return false;
+  // Nothing imported HERE does not mean nothing is held. The tombstone pass in
+  // atPushRows works off the signature map, so a save with no accounts loaded
+  // sent zero rows and tombstoned every mirrored position -- the whole
+  // portfolio, cost basis and tax record included. The broker import is the
+  // only thing that fills this, and it never empties it, so an empty object is
+  // always "not loaded", never "sold everything".
+  if(!Object.keys(state.stockHoldings).length)return true;
   var rows=[], snaps=[];
   Object.keys(state.stockHoldings).forEach(function(nm){
     var rec=state.stockHoldings[nm]; if(!rec)return;
@@ -17780,6 +17923,9 @@ async function atPushClassAnalysis(){
 
 async function atPushTransactions(){
   if(!atUser||!state.transactionHistory)return false;
+  // Same reasoning as holdings above: filled only by broker import, never
+  // emptied by hand, so empty means not loaded on this device.
+  if(!Object.keys(state.transactionHistory).length)return true;
   var rows=[];
   Object.keys(state.transactionHistory).forEach(function(nm){
     var rec=state.transactionHistory[nm]; if(!rec)return;

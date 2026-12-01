@@ -6,11 +6,17 @@ const dom=new JSDOM(fs.readFileSync('index.html','utf8'),
 const w=dom.window,d=w.document;
 w.alert=()=>{}; w.confirm=()=>false; w.prompt=()=>null; w.open=()=>null;
 w.print=()=>{}; w.scrollTo=()=>{};
+// jsdom has no layout, so this is harness noise, not an app fault.
+w.HTMLElement.prototype.scrollIntoView=function(){};
 w.addEventListener('error',e=>thrown.push('onerror: '+(e.message||e.error)));
+const _settings=JSON.parse(fs.readFileSync('/tmp/at/settings.json','utf8'));
+// Take the account name from the local fixture rather than hardcoding one:
+// this file is committed to a public repo and must carry no account names.
+const _acct=((_settings.cashAccounts||[]).filter(n=>n&&n.trim())[0])||'Cash';
 w.localStorage.setItem('at_v2',JSON.stringify({
-  settings:JSON.parse(fs.readFileSync('/tmp/at/settings.json','utf8')),
+  settings:_settings,
   trades:JSON.parse(fs.readFileSync('/tmp/at/trades.json','utf8')),
-  stockHoldings:{'Yaz-3036':{acctName:'Yaz-3036',accountType:'cash',cash:100,ts:'Nov 6 2026 06:58 PM ET',
+  stockHoldings:{[_acct]:{acctName:_acct,accountType:'cash',cash:100,ts:'Nov 6 2026 06:58 PM ET',
     positions:[{symbol:'AAA',qty:10,price:100,value:1000,totalCost:800,totalGain:200,totalGainPct:25,daysGain:1,changePct:.5}],
     summary:{netValue:1000}}}}));
 w.loadState(); w.renderAll();
