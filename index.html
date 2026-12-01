@@ -11908,6 +11908,105 @@ function oreQueueRank(item){
   if(item.gap)return 1;               // armed, with a live distance
   return 2;                           // armed, price unknown
 }
+// Pure formatters for the import queue. They lived inside the renderer; the
+// row builder was lifted out of it and could no longer see them.
+function money(v,d){return v==null?'\u2014':'$'+fmt(v,(d==null?2:d));}
+function pct(v){return v==null?'\u2014':(v*100).toFixed(2)+'%';}
+function cell(label,val,colour,title){
+  return '<div'+(title?' title="'+String(title).replace(/"/g,'&quot;')+'"':'')+'>'
+    +'<div style="font-size:9px;color:var(--fg3);text-transform:uppercase;letter-spacing:.04em">'+label+'</div>'
+    +'<div style="font-family:var(--mono);font-size:12px;'+(colour?'color:'+colour:'')+'">'+val+'</div></div>';
+}
+// One queue row. Pulled out of the loop so the rows can be grouped into
+// readiness bands without the band logic and the markup tangling together.
+function oreQueueRow(item,q){
+    var i=q.indexOf(item);
+    var m=oreQueueMath(item);
+    var v=oreRRVerdict(m.rr);
+    var isLong=item.direction==='LONG';
+
+    var flags='';
+    var tag=function(t,c,bg,title){
+      return '<span title="'+(title||'').replace(/"/g,'&quot;')+'" style="font-size:9px;font-weight:800;padding:2px 7px;border-radius:9px;background:'+bg+';color:'+c+'">'+t+'</span>';
+    };
+    if(item.dropped) flags+=tag('DROPPED BY ACORN','var(--red)','var(--red-bg)','The report says this idea is being removed from the list');
+    if(item.hitTarget) flags+=tag('ALREADY HIT T1','var(--gold)','var(--gold-bg)','This idea already reached its first target, so the stated entry is historical');
+    else if(item.triggered) flags+=tag('ALREADY TRIGGERED','var(--gold)','var(--gold-bg)','Entry was hit on '+(item.statusDate||'an earlier date')+', so the stated entry is historical');
+    else flags+=tag('NOT TRIGGERED','var(--green)','var(--green-bg)','Still waiting on its entry — the levels are live');
+    if(!m.valid) flags+=tag('STOP PAST ENTRY','var(--red)','var(--red-bg)','Acorn raised this stop after the idea ran. It is not an entry stop, so nothing can be sized from it.');
+    if(item.stopUpdatedOn) flags+=tag('STOP UPDATED '+item.stopUpdatedOn.toUpperCase(),'var(--fg3)','var(--s2)','Acorn changed the stop on this date');
+    if(item.isDuplicate) flags+=tag('ALREADY WATCHING','var(--blue)','var(--s2)','This ticker is already in your discoveries');
+
+    return '<div style="border:1px solid '+(m.valid?'var(--border)':'var(--red)')+';border-radius:10px;padding:12px 14px;margin-bottom:10px;background:var(--bg2)">'
+      +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">'
+        +'<span style="font-weight:800;font-size:15px;color:var(--blue)">'+item.ticker+'</span>'
+        +'<span style="font-size:11px;font-weight:700;color:'+(isLong?'var(--green)':'var(--red)')+'">'+(isLong?'↑ LONG':'↓ SHORT')+'</span>'
+        +'<span style="font-size:11px;color:var(--fg2)">'+(item.pattern||'—')+'</span>'
+        +'<span style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">'+flags+'</span>'
+      +'</div>'
+      +oreGapLine(item)
+
+      // editable inputs
+      +'<div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border)">'
+        +'<div><div style="font-size:9px;color:var(--fg3);text-transform:uppercase">Entry</div>'
+          +'<input type="number" step="0.01" value="'+(m.entry!=null?m.entry:'')+'" onchange="oreQueueEdit('+i+',\'entry\',this)" '
+          +'style="width:92px;font-family:var(--mono);font-size:13px;padding:4px 7px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--green)"></div>'
+        +cell('Target',money(m.target),'var(--blue)','From Acorn — not editable here')
+        +cell('Stop',money(m.stop),'var(--red)','From Acorn — not editable here')
+        +'<div><div style="font-size:9px;color:var(--fg3);text-transform:uppercase"># of Shares</div>'
+          +'<input type="number" step="1" min="1" value="'+(m.shares!=null?m.shares:'')+'" onchange="oreQueueEdit('+i+',\'shares\',this)" '
+          +'style="width:92px;font-family:var(--mono);font-size:13px;padding:4px 7px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--fg)"></div>'
+        +((item.entryOverride!=null||item.sharesOverride!=null)
+          ?'<button onclick="oreQueueResetSize('+i+')" style="font-size:10px;padding:4px 10px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--fg3);cursor:pointer">reset</button>'
+          :'')
+        +(item.entryConservative?'<div style="font-size:10px;color:var(--fg3)">conservative entry '+money(item.entryConservative)+'</div>':'')
+      +'</div>'
+
+      // the workbook figures
+      +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:9px 14px;margin-bottom:10px">'
+        +cell('Profit / Share',money(m.pps),'var(--green)','Target − Entry')
+        +cell('Risk / Share',  m.valid?money(m.rps):'—','var(--red)','Entry − Stop')
+        +cell('Position Total',money(m.posTotal),null,'Entry × Shares')
+        +cell('Total Risk',    money(m.totalRisk),'var(--red)','Risk per share × Shares')
+        +cell('Conservative Profit',money(m.consProfit),'var(--green)','Profit per share × Shares')
+        +cell('Half Out',      money(m.halfOut),'var(--fg2)','Half the conservative profit')
+        +cell('Profit %',      pct(m.profitPct),'var(--green)','Conservative profit ÷ position total')
+        +cell('Risk %',        pct(m.riskPct),'var(--red)','Total risk ÷ position total')
+      +'</div>'
+
+      +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 10px;border-radius:7px;background:var(--s2);margin-bottom:10px">'
+        +'<span style="font-size:10px;color:var(--fg3);text-transform:uppercase">Risk / Reward</span>'
+        +'<span style="font-family:var(--mono);font-size:15px;font-weight:800;color:'+v.cls+'">'+(m.rr!=null?('1 : '+m.rr.toFixed(2)):'—')+'</span>'
+        +'<span style="font-size:11px;color:'+v.cls+'">'+v.txt+'</span>'
+        +(m.sizedBy==='capital'
+          ? ('<span style="font-size:10px;color:var(--gold)" title="Held back by your capital ceiling, not by max loss — '
+             +m.byRisk+' shares would have fit the risk limit">capital-capped</span>')
+          : '')
+      +'</div>'
+      // Capital-capped here means exposure was given up, and options may
+      // carry it. The queue could never show this before: it sized on risk
+      // alone, so sizedBy was never 'capital' no matter how large the
+      // position got.
+      +oreEarningsFlag(item)
+      +((typeof atOptionsAlternativeHtml==='function')?atOptionsAlternativeHtml(m):'')
+
+      +((item.indicators||item.special||item.earnings)
+        ?'<div style="font-size:11px;color:var(--fg3);line-height:1.6;margin-bottom:10px">'
+          +(item.earnings&&item.earnings!=='N/A'?'<div><strong style="color:var(--fg2)">Earnings:</strong> '+item.earnings+'</div>':'')
+          +(item.indicators?'<div><strong style="color:var(--fg2)">Indicators:</strong> '+item.indicators+'</div>':'')
+          +(item.special&&item.special!=='N/A'?'<div><strong style="color:var(--gold)">Note:</strong> '+item.special+'</div>':'')
+          +(item.alertDate?'<div><strong style="color:var(--fg2)">Alerted:</strong> '+item.alertDate+'</div>':'')
+        +'</div>':'')
+
+      +'<div style="display:flex;gap:8px;flex-wrap:wrap">'
+        +'<button onclick="oreQueueDecision('+i+',\'rejected\')" style="flex:1;min-width:92px;padding:7px 12px;border-radius:7px;border:1px solid var(--red);background:transparent;color:var(--red);font-size:12px;font-weight:700;cursor:pointer">Reject</button>'
+        +'<button onclick="oreQueueDecision('+i+',\'watch\')" style="flex:1;min-width:92px;padding:7px 12px;border-radius:7px;border:1px solid var(--blue);background:transparent;color:var(--blue);font-size:12px;font-weight:700;cursor:pointer">Watchlist</button>'
+        +'<button onclick="oreQueueBuy('+i+')"'+(m.valid?'':' disabled title="No usable stop, so this cannot be sized"')
+          +' style="flex:1;min-width:92px;padding:7px 12px;border-radius:7px;border:none;background:'+(m.valid?'var(--green)':'var(--s2)')+';color:'+(m.valid?'#08140C':'var(--fg3)')+';font-size:12px;font-weight:800;cursor:'+(m.valid?'pointer':'not-allowed')+'">Buy</button>'
+      +'</div>'
+    +'</div>';
+}
+
 function oreQueueSorted(){
   return (state.importQueue||[]).slice().sort(function(a,b){
     var ra=oreQueueRank(a),rb=oreQueueRank(b);
@@ -12111,13 +12210,6 @@ function oreRenderQueue(){
   if(!q.length){wrap.hidden=true;return;}
   wrap.hidden=false;
 
-  var money=function(v,d){return v==null?'—':'$'+fmt(v,(d==null?2:d));};
-  var pct=function(v){return v==null?'—':(v*100).toFixed(2)+'%';};
-  var cell=function(label,val,colour,title){
-    return '<div'+(title?' title="'+String(title).replace(/"/g,'&quot;')+'"':'')+'>'
-      +'<div style="font-size:9px;color:var(--fg3);text-transform:uppercase;letter-spacing:.04em">'+label+'</div>'
-      +'<div style="font-family:var(--mono);font-size:12px;'+(colour?'color:'+colour:'')+'">'+val+'</div></div>';
-  };
 
   // This used to describe the budget as account x percent, which stopped
   // being how it is worked out: the flat max-loss cap is often the tighter of
@@ -12148,93 +12240,37 @@ function oreRenderQueue(){
   // Sorted for reading, indexed against the real array: every handler here
   // writes to state.importQueue[i], so the display order must not become
   // the index or edits would land on whichever row happened to sort there.
-  oreQueueSorted().forEach(function(item){
-    var i=q.indexOf(item);
-    var m=oreQueueMath(item);
-    var v=oreRRVerdict(m.rr);
-    var isLong=item.direction==='LONG';
-
-    var flags='';
-    var tag=function(t,c,bg,title){
-      return '<span title="'+(title||'').replace(/"/g,'&quot;')+'" style="font-size:9px;font-weight:800;padding:2px 7px;border-radius:9px;background:'+bg+';color:'+c+'">'+t+'</span>';
-    };
-    if(item.dropped) flags+=tag('DROPPED BY ACORN','var(--red)','var(--red-bg)','The report says this idea is being removed from the list');
-    if(item.hitTarget) flags+=tag('ALREADY HIT T1','var(--gold)','var(--gold-bg)','This idea already reached its first target, so the stated entry is historical');
-    else if(item.triggered) flags+=tag('ALREADY TRIGGERED','var(--gold)','var(--gold-bg)','Entry was hit on '+(item.statusDate||'an earlier date')+', so the stated entry is historical');
-    else flags+=tag('NOT TRIGGERED','var(--green)','var(--green-bg)','Still waiting on its entry — the levels are live');
-    if(!m.valid) flags+=tag('STOP PAST ENTRY','var(--red)','var(--red-bg)','Acorn raised this stop after the idea ran. It is not an entry stop, so nothing can be sized from it.');
-    if(item.stopUpdatedOn) flags+=tag('STOP UPDATED '+item.stopUpdatedOn.toUpperCase(),'var(--fg3)','var(--s2)','Acorn changed the stop on this date');
-    if(item.isDuplicate) flags+=tag('ALREADY WATCHING','var(--blue)','var(--s2)','This ticker is already in your discoveries');
-
-    html+='<div style="border:1px solid '+(m.valid?'var(--border)':'var(--red)')+';border-radius:10px;padding:12px 14px;margin-bottom:10px;background:var(--bg2)">'
-      +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">'
-        +'<span style="font-weight:800;font-size:15px;color:var(--blue)">'+item.ticker+'</span>'
-        +'<span style="font-size:11px;font-weight:700;color:'+(isLong?'var(--green)':'var(--red)')+'">'+(isLong?'↑ LONG':'↓ SHORT')+'</span>'
-        +'<span style="font-size:11px;color:var(--fg2)">'+(item.pattern||'—')+'</span>'
-        +'<span style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">'+flags+'</span>'
-      +'</div>'
-      +oreGapLine(item)
-
-      // editable inputs
-      +'<div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border)">'
-        +'<div><div style="font-size:9px;color:var(--fg3);text-transform:uppercase">Entry</div>'
-          +'<input type="number" step="0.01" value="'+(m.entry!=null?m.entry:'')+'" onchange="oreQueueEdit('+i+',\'entry\',this)" '
-          +'style="width:92px;font-family:var(--mono);font-size:13px;padding:4px 7px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--green)"></div>'
-        +cell('Target',money(m.target),'var(--blue)','From Acorn — not editable here')
-        +cell('Stop',money(m.stop),'var(--red)','From Acorn — not editable here')
-        +'<div><div style="font-size:9px;color:var(--fg3);text-transform:uppercase"># of Shares</div>'
-          +'<input type="number" step="1" min="1" value="'+(m.shares!=null?m.shares:'')+'" onchange="oreQueueEdit('+i+',\'shares\',this)" '
-          +'style="width:92px;font-family:var(--mono);font-size:13px;padding:4px 7px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--fg)"></div>'
-        +((item.entryOverride!=null||item.sharesOverride!=null)
-          ?'<button onclick="oreQueueResetSize('+i+')" style="font-size:10px;padding:4px 10px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--fg3);cursor:pointer">reset</button>'
-          :'')
-        +(item.entryConservative?'<div style="font-size:10px;color:var(--fg3)">conservative entry '+money(item.entryConservative)+'</div>':'')
-      +'</div>'
-
-      // the workbook figures
-      +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:9px 14px;margin-bottom:10px">'
-        +cell('Profit / Share',money(m.pps),'var(--green)','Target − Entry')
-        +cell('Risk / Share',  m.valid?money(m.rps):'—','var(--red)','Entry − Stop')
-        +cell('Position Total',money(m.posTotal),null,'Entry × Shares')
-        +cell('Total Risk',    money(m.totalRisk),'var(--red)','Risk per share × Shares')
-        +cell('Conservative Profit',money(m.consProfit),'var(--green)','Profit per share × Shares')
-        +cell('Half Out',      money(m.halfOut),'var(--fg2)','Half the conservative profit')
-        +cell('Profit %',      pct(m.profitPct),'var(--green)','Conservative profit ÷ position total')
-        +cell('Risk %',        pct(m.riskPct),'var(--red)','Total risk ÷ position total')
-      +'</div>'
-
-      +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 10px;border-radius:7px;background:var(--s2);margin-bottom:10px">'
-        +'<span style="font-size:10px;color:var(--fg3);text-transform:uppercase">Risk / Reward</span>'
-        +'<span style="font-family:var(--mono);font-size:15px;font-weight:800;color:'+v.cls+'">'+(m.rr!=null?('1 : '+m.rr.toFixed(2)):'—')+'</span>'
-        +'<span style="font-size:11px;color:'+v.cls+'">'+v.txt+'</span>'
-        +(m.sizedBy==='capital'
-          ? ('<span style="font-size:10px;color:var(--gold)" title="Held back by your capital ceiling, not by max loss — '
-             +m.byRisk+' shares would have fit the risk limit">capital-capped</span>')
-          : '')
-      +'</div>'
-      // Capital-capped here means exposure was given up, and options may
-      // carry it. The queue could never show this before: it sized on risk
-      // alone, so sizedBy was never 'capital' no matter how large the
-      // position got.
-      +oreEarningsFlag(item)
-      +((typeof atOptionsAlternativeHtml==='function')?atOptionsAlternativeHtml(m):'')
-
-      +((item.indicators||item.special||item.earnings)
-        ?'<div style="font-size:11px;color:var(--fg3);line-height:1.6;margin-bottom:10px">'
-          +(item.earnings&&item.earnings!=='N/A'?'<div><strong style="color:var(--fg2)">Earnings:</strong> '+item.earnings+'</div>':'')
-          +(item.indicators?'<div><strong style="color:var(--fg2)">Indicators:</strong> '+item.indicators+'</div>':'')
-          +(item.special&&item.special!=='N/A'?'<div><strong style="color:var(--gold)">Note:</strong> '+item.special+'</div>':'')
-          +(item.alertDate?'<div><strong style="color:var(--fg2)">Alerted:</strong> '+item.alertDate+'</div>':'')
-        +'</div>':'')
-
-      +'<div style="display:flex;gap:8px;flex-wrap:wrap">'
-        +'<button onclick="oreQueueDecision('+i+',\'rejected\')" style="flex:1;min-width:92px;padding:7px 12px;border-radius:7px;border:1px solid var(--red);background:transparent;color:var(--red);font-size:12px;font-weight:700;cursor:pointer">Reject</button>'
-        +'<button onclick="oreQueueDecision('+i+',\'watch\')" style="flex:1;min-width:92px;padding:7px 12px;border-radius:7px;border:1px solid var(--blue);background:transparent;color:var(--blue);font-size:12px;font-weight:700;cursor:pointer">Watchlist</button>'
-        +'<button onclick="oreQueueBuy('+i+')"'+(m.valid?'':' disabled title="No usable stop, so this cannot be sized"')
-          +' style="flex:1;min-width:92px;padding:7px 12px;border-radius:7px;border:none;background:'+(m.valid?'var(--green)':'var(--s2)')+';color:'+(m.valid?'#08140C':'var(--fg3)')+';font-size:12px;font-weight:800;cursor:'+(m.valid?'pointer':'not-allowed')+'">Buy</button>'
-      +'</div>'
-    +'</div>';
+  // One flat list answered "what came in" but not "what do I act on". The
+  // ranking was already there and doing the work; it just never said out loud
+  // which group a row was in. Three bands, with everything that is not
+  // actionable now folded away.
+  var BANDS=[
+    {max:2,id:'ready', title:'Ready for entry',
+     note:'armed, nearest the trigger first', open:true},
+    {max:5,id:'moved', title:'Moved past the entry',
+     note:'the level has already gone — the stated entry is historical', open:false},
+    {max:9,id:'nogo',  title:'Not tradeable as written',
+     note:'levels that cannot describe a trade, or ideas the source dropped', open:false}
+  ];
+  var _band=function(it){var r=oreQueueRank(it);
+    for(var b=0;b<BANDS.length;b++)if(r<=BANDS[b].max)return BANDS[b].id;
+    return 'nogo';};
+  var _rows={}; BANDS.forEach(function(b){_rows[b.id]=[];});
+  oreQueueSorted().forEach(function(it){_rows[_band(it)].push(it);});
+  var _cur=null, _buf='';
+  var _flush=function(){
+    if(!_cur)return;
+    var b=BANDS.filter(function(x){return x.id===_cur;})[0];
+    var n=_rows[_cur].length;
+    html+=atRollup('impq-'+_cur, b.title, n+(n===1?' idea':' ideas'), b.note, _buf, b.open);
+    _buf='';
+  };
+  BANDS.forEach(function(b){
+    if(!_rows[b.id].length)return;
+    _flush(); _cur=b.id;
+    _rows[b.id].forEach(function(item){ _buf+=oreQueueRow(item,q); });
   });
+  _flush();
 
   table.innerHTML=html;
   if(typeof oreUpdateSelInfo==='function'){try{oreUpdateSelInfo();}catch(e){}}

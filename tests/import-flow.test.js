@@ -171,6 +171,57 @@ t('the options services get the options ruleset, not stock',()=>{
       v+' is an options service; stock rules would size and grade it wrongly'));
 });
 
+console.log('\nthe queue says what to act on');
+function banded(){
+  reset();
+  paste(MEMBERS_JSON,'acorn_alerts');
+  // Two more with levels that cannot be traded, and one already past entry.
+  w.eval(`state.importQueue.push(
+    {ticker:'EEE',direction:'LONG',entry:10,stop:11,target1:13,source:'acorn_alerts'},
+    {ticker:'FFF',direction:'SHORT',entry:50,stop:45,target1:45,source:'acorn_alerts'});
+   state.importQueue.forEach(function(it){
+     var e=parseFloat(it.entry); if(!isFinite(e))return;
+     var lg=String(it.direction).toUpperCase()==='LONG';
+     // Just short of the trigger: below entry for a long, above for a short.
+     // DDD is pushed through its entry so one lands in the "moved past" band.
+     var p = it.ticker==='DDD' ? e*0.9 : (lg ? e*0.995 : e*1.005);
+     it.gap={price:p,entry:e,distance:Math.abs(p-e),pct:Math.abs(p-e)/e*100,
+             crossed: lg? p>=e : p<=e, armed:true};
+   });`);
+  w.oreRenderQueue();
+  const wrap=d.getElementById('imp-queue-table');
+  return [...wrap.querySelectorAll('details.rollup')].map(r=>({
+    title:r.querySelector('summary').textContent.replace(/\s+/g,' ').trim(),
+    open:r.open, rows:r.querySelectorAll('button[onclick^="oreQueueBuy"]').length}));
+}
+t('three bands, in the order you work them',()=>{
+  const b=banded();
+  assert.strictEqual(b.length,3,'got: '+b.map(x=>x.title).join(' | '));
+  assert.match(b[0].title,/Ready for entry/);
+  assert.match(b[1].title,/Moved past the entry/);
+  assert.match(b[2].title,/Not tradeable/);
+});
+t('only the actionable band is open',()=>{
+  const b=banded();
+  assert.strictEqual(b[0].open,true,'what you act on should not need a click');
+  assert.strictEqual(b[1].open,false);
+  assert.strictEqual(b[2].open,false);
+});
+t('nothing is hidden — every idea is still reachable',()=>{
+  const b=banded();
+  const shown=b.reduce((n,x)=>n+x.rows,0);
+  const q=queue().length;
+  assert.strictEqual(shown,q,'banding dropped '+(q-shown)+' of '+q+' ideas');
+});
+t('each band says how many are in it, while shut',()=>{
+  banded().forEach(x=>assert.match(x.title,/\d+ idea/,x.title));
+});
+t('broken levels land in the last band, not among the ready',()=>{
+  const b=banded();
+  assert.ok(b[2].rows>=2,'a stop past the entry and a stop equal to the target '
+    +'cannot be sized, so they are not candidates');
+});
+
 console.log('\nwhat reaches the screen');
 t('the queue shows on Add & Import and the tab counts it',()=>{
   reset(); paste(DAILY_NOTE,'acorn_setups');
