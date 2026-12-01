@@ -840,6 +840,7 @@ body::before{
   </div>
 
   <div class="subpane" data-group="stock" data-pane="trade">
+  <div id="stk-open-positions" style="margin-bottom:18px"></div>
   <div class="section-hd">
     <div class="section-title blue">New Stock Trade</div>
     <span class="gov-badge" style="color:var(--blue);background:var(--blue-bg);border-color:var(--blue)">⚙ Governor Active</span>
@@ -2017,6 +2018,7 @@ body::before{
       <button class="ftab active" data-wf="all" onclick="setWlFilter('all')">All</button>
       <button class="ftab" data-wf="watch" onclick="setWlFilter('watch')">Watching</button>
       <button class="ftab" data-wf="skipped" onclick="setWlFilter('skipped')">Skipped</button>
+      <button class="ftab" data-wf="entered" onclick="setWlFilter('entered')">Traded</button>
       <button class="ftab" data-wf="rejected" onclick="setWlFilter('rejected')">Rejected</button>
     </div>
     <div id="ore-wl-body"></div>
@@ -3498,6 +3500,19 @@ function saveSTrade(){
   // incoherent plan cannot reach the journal and skew the record it feeds.
   var _f=atPlanFault(state.sDir,entry,stop,target);
   if(_f){toast('Not logged \u2014 '+_f,'err',9000);return;}
+  // Close the loop on the idea this came from. Matched on the ticker too, so a
+  // stale origin from an abandoned form cannot mark the wrong setup.
+  try{
+    if(state._fromDiscovery!=null){
+      var _src=(state.discoveries||[]).find(function(x){return x.id===state._fromDiscovery;});
+      if(_src&&String(_src.ticker||'').toUpperCase()===String(ticker||'').toUpperCase()){
+        _src.status='entered'; _src.routeDecision='entered';
+        _src.enteredOn=(typeof atLocalDay==='function')?atLocalDay()
+          :new Date().toISOString().slice(0,10);
+      }
+      state._fromDiscovery=null;
+    }
+  }catch(e){}
   const acctSel=document.getElementById('s-account').value;
   const acctName=acctSel==='__paper__'?'Paper Trade':acctSel;
   const acctType=acctSel==='__paper__'?'paper':'cash';
@@ -7472,6 +7487,68 @@ function togglePortfolio(acctName){
   saveState();renderPortfolioHoldings();
 }
 
+// ── OPEN POSITIONS ───────────────────────────────────────────────────────
+// "Enter Trade" fills this form and saving writes a row to the trade log. That
+// was the whole loop: a logged trade with no exit sat in a list of several
+// hundred alongside every closed one, so there was nowhere that answered "what
+// am I actually holding, and what do I do about it today". A trade with no exit
+// price is an open position; this is that list, with the exit one click away.
+function stkOpenPositions(){
+  return (state.trades||[]).filter(function(t){
+    if(!t||t.module!=='stock')return false;
+    if(t.exit!=null&&t.exit!=='')return false;
+    return t.netPL==null;
+  }).sort(function(a,b){return (b.date||'')<(a.date||'')?-1:1;});
+}
+function stkOpenPositionsRender(){
+  var el=document.getElementById('stk-open-positions');
+  if(!el)return;
+  var rows=stkOpenPositions();
+  if(!rows.length){ el.innerHTML=''; return; }
+  var cap=(typeof atRiskBudget==='function'?atRiskBudget().budget:0)
+          ||(state.settings&&state.settings.maxLossPerTrade)||0;
+  var openRisk=0;
+  rows.forEach(function(t){
+    var e=parseFloat(t.entry), st=parseFloat(t.stop), sh=parseFloat(t.shares);
+    if(e>0&&st>0&&sh>0)openRisk+=Math.abs(e-st)*sh;
+  });
+  el.innerHTML='<div style="border:1px solid var(--green);border-radius:10px;background:var(--s2);padding:12px 14px">'
+    +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">'
+      +'<span style="font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--green)">'
+      +'OPEN POSITIONS ('+rows.length+')</span>'
+      +'<span style="font-size:11px;color:var(--fg3)">still at risk \u2014 '
+      +'<span style="font-family:var(--mono)">$'+fmt(openRisk,2)+'</span> if every stop is hit</span>'
+    +'</div>'
+    +rows.map(function(t){
+      var e=parseFloat(t.entry), st=parseFloat(t.stop), tg=parseFloat(t.target),
+          sh=parseFloat(t.shares);
+      var risk=(e>0&&st>0&&sh>0)?Math.abs(e-st)*sh:null;
+      var over=(risk!=null&&cap>0&&risk>cap*1.02);
+      return '<div style="display:flex;align-items:center;gap:11px;padding:7px 0;'
+        +'border-top:1px solid var(--border);flex-wrap:wrap;font-size:11px">'
+        +'<span style="font-weight:800;font-size:13px;color:var(--blue);min-width:58px">'
+          +(t.ticker||t.symbol||'\u2014')+'</span>'
+        +'<span style="color:var(--fg3);min-width:74px">'+(t.direction||'LONG')+'</span>'
+        +'<span style="font-family:var(--mono)">'+(sh||'\u2014')+' sh @ $'+fmt(e,2)+'</span>'
+        +'<span style="font-family:var(--mono);color:var(--red)">stop $'+fmt(st,2)+'</span>'
+        +(tg>0?('<span style="font-family:var(--mono);color:var(--green)">target $'+fmt(tg,2)+'</span>'):'')
+        +(risk!=null?('<span style="font-family:var(--mono);color:'+(over?'var(--red)':'var(--fg3)')
+          +'">risk $'+fmt(risk,2)+(over?' \u26a0 over cap':'')+'</span>'):'')
+        +'<span style="color:var(--fg3)">'+(t.date||'')+'</span>'
+        +'<span style="margin-left:auto;display:flex;gap:5px">'
+          +'<button onclick="openEditTrade(\''+String(t.id).replace(/'/g,"\\'")+'\')" '
+          +'style="padding:3px 10px;border-radius:5px;border:1px solid rgba(34,197,94,.4);'
+          +'background:rgba(34,197,94,.08);color:var(--green);font-size:10px;font-weight:700;'
+          +'cursor:pointer" title="Record the sell: set the exit price and fees">'
+          +'Record sell</button>'
+        +'</span>'
+      +'</div>';
+    }).join('')
+    +'<div style="font-size:10px;color:var(--fg3);margin-top:8px;line-height:1.5">'
+    +'A position leaves this list once it has an exit price. The one-third plan '
+    +'is on each trade \u2014 record the sell in parts if that is how you took it.</div>'
+  +'</div>';
+}
 function renderPortfolioHoldings(){
   const el=document.getElementById('stockPortfolioPanel');if(!el)return;
   const h=state.stockHoldings||{};
@@ -8019,7 +8096,7 @@ async function showStockDetail(acctName,idx){
   }catch(e){if(ld)ld.innerHTML=`<div style="font-size:11px;color:var(--red)">Failed to load market data: ${e.message}</div>`;}
 }
 
-function renderAll(){renderGoals();renderGoals('goalsRibbon2','statsRow2');renderCfg();renderLog();renderPerf();renderPortfolioHoldings();}
+function renderAll(){renderGoals();renderGoals('goalsRibbon2','statsRow2');renderCfg();renderLog();renderPerf();renderPortfolioHoldings();try{stkOpenPositionsRender();}catch(e){}}
 
 // ══════════════════════════════════════════════════════════════
 //  OPPORTUNITY REVIEW ENGINE (ORE)
@@ -8693,6 +8770,7 @@ function oreBuildResults(){
   // Sort by proximity to current price — show top 12 nearest
   const sorted=allLevels.filter(l=>l.val&&!isNaN(l.val)).sort((a,b)=>Math.abs(a.val-o.price)-Math.abs(b.val-o.price));
   const top12=sorted.slice(0,12);
+  try{orePublishedPlanPaint();}catch(e){}
   document.getElementById('ore-levels-body').innerHTML=top12.map(l=>{
     const dist=((o.price-l.val)/o.price*100);
     const isExt=l.label.startsWith('↑')||l.label.startsWith('↓');
@@ -10213,6 +10291,82 @@ function oreLoadDiscovery(id){
 }
 // Load the ticker and run the analysis in one step — "Load" on its own left
 // you on the watchlist wondering whether anything had happened.
+// The plan the service published, shown beside the chart's own read rather
+// than replaced by it. Acorn's entry, stop and target are the reason the idea
+// is on the list at all; recomputing levels and showing only those made the
+// screen disagree with the alert it came from.
+function orePublishedPlan(d){
+  if(!d)return null;
+  if(d.published&&(d.published.entry>0))return d.published;
+  // Rows saved before this was recorded: the flat fields ARE what was
+  // published, because nothing else ever wrote them.
+  if(d.entry>0&&(d.stop>0||d.target>0)){
+    return {source:d.source||'',direction:d.direction,entry:d.entry,
+            stop:d.stop,target:d.target,date:d.analysisDate||'',inferred:true};
+  }
+  return null;
+}
+function orePublishedPlanPaint(){
+  var host=document.getElementById('ore-levels-body');
+  if(!host||!host.parentNode)return;
+  var old=document.getElementById('ore-published-plan');
+  if(old)old.remove();
+  var id=state._analyzingDiscovery;
+  if(id==null)return;
+  var d=(state.discoveries||[]).find(function(x){return x.id===id;});
+  var p=orePublishedPlan(d);
+  if(!p)return;
+  // Only while the review is still on that ticker.
+  var tEl=document.getElementById('ore-ticker');
+  if(tEl&&String(tEl.value||'').toUpperCase()!==String(d.ticker||'').toUpperCase())return;
+  var rr=null;
+  var risk=(p.entry>0&&p.stop>0)?Math.abs(p.entry-p.stop):0;
+  var rew =(p.entry>0&&p.target>0)?Math.abs(p.target-p.entry):0;
+  if(risk>0&&rew>0)rr=rew/risk;
+  var fault=(typeof atPlanFault==='function')
+    ? atPlanFault(p.direction,p.entry,p.stop,p.target) : null;
+  var src=String(p.source||'source').replace(/_/g,' ');
+  var box=document.createElement('div');
+  box.id='ore-published-plan';
+  box.style.cssText='margin:10px 18px;padding:10px 13px;border:1px solid var(--blue);'
+    +'border-left:3px solid var(--blue);border-radius:8px;background:var(--s2)';
+  var cell=function(lab,val){
+    return '<span style="display:inline-block;margin-right:16px">'
+      +'<span style="font-size:9px;letter-spacing:.07em;color:var(--fg3)">'+lab+'</span> '
+      +'<span style="font-family:var(--mono);font-size:12px;font-weight:700">'+val+'</span></span>';
+  };
+  box.innerHTML='<div style="font-size:11px;font-weight:700;color:var(--blue);margin-bottom:6px">'
+      +'What '+src+' published'+(p.date?(' \u00b7 '+p.date):'')
+      +(p.inferred?' <span style="font-weight:400;color:var(--fg3)">(as saved)</span>':'')+'</div>'
+    +'<div style="margin-bottom:7px">'
+      +cell('DIRECTION',p.direction||'—')
+      +cell('ENTRY',p.entry>0?('$'+fmt(p.entry,2)):'—')
+      +cell('STOP',p.stop>0?('$'+fmt(p.stop,2)):'—')
+      +cell('TARGET',p.target>0?('$'+fmt(p.target,2)):'—')
+      +cell('R:R',rr!=null?('1:'+rr.toFixed(2)):'—')
+    +'</div>'
+    +(fault
+      ? '<div style="font-size:11px;color:var(--red);line-height:1.5">\u26D4 '+fault
+        +' These levels cannot be traded as published \u2014 the chart read below is '
+        +'the one to work from.</div>'
+      : '<div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center">'
+        +'<button class="btn-secondary" style="font-size:10px;padding:3px 9px" '
+        +'onclick="oreUsePublishedPlan()">Use these levels</button>'
+        +'<span style="font-size:10px;color:var(--fg3)">The analysis below is a fresh read '
+        +'of the chart; it does not change what was published.</span></div>');
+  host.parentNode.insertBefore(box,host);
+}
+function oreUsePublishedPlan(){
+  var id=state._analyzingDiscovery;
+  var d=(state.discoveries||[]).find(function(x){return x.id===id;});
+  var p=orePublishedPlan(d);
+  if(!p){toast('No published plan on this idea.','warn');return;}
+  d.stockScenario={direction:p.direction,entry:p.entry,stop:p.stop,
+                   target:p.target,shares:(d.stockScenario||{}).shares};
+  try{saveState();}catch(e){}
+  if(typeof oreDiscoveryToStock==='function')oreDiscoveryToStock(d.id);
+}
+
 function oreAnalyzeDiscovery(id){
   const d=(state.discoveries||[]).find(x=>x.id===id);
   if(!d)return;
@@ -10221,6 +10375,9 @@ function oreAnalyzeDiscovery(id){
   const sup=document.getElementById('ore-support'),res=document.getElementById('ore-resistance');
   if(sup&&d.support)sup.value=d.support;
   if(res&&d.resistance)res.value=d.resistance;
+  // So the review can show the published plan beside what the chart now says,
+  // instead of silently replacing one with the other.
+  state._analyzingDiscovery=d.id;
   atGoTo('ore','review','ore');
   if(typeof oreAnalyze==='function')setTimeout(oreAnalyze,80);
 }
@@ -10303,6 +10460,9 @@ function oreDiscoveryToStock(id){
   const sc=(d.stockScenario&&d.stockScenario.entry)?d.stockScenario
     :{direction:d.direction,entry:d.entry,stop:d.stop,target:d.target,shares:d.shares};
   if(!sc.entry){toast('No saved plan on this entry — press Analyze to build one first.','warn',7000);return;}
+  // Remember where this came from, so logging the trade can mark the idea as
+  // taken. Cleared when the form is reset or a different idea is loaded.
+  state._fromDiscovery=d.id;
   atGoTo('stock','trade','stock');
   setTimeout(()=>{
     const setV=(k,v)=>{const el=document.getElementById(k);if(el&&v!=null&&v!=='')el.value=v;};
@@ -10385,8 +10545,13 @@ function renderDiscoveries(){
     body.innerHTML=`<div style="padding:24px 18px;text-align:center;color:var(--fg3);font-size:12px">${msg}</div>`;
     return;
   }
-  const bLabel={watch:'⏳ Watching',skipped:'⏭ Skipped',rejected:'❌ Rejected'};
-  const bColor={watch:'var(--gold)',skipped:'var(--fg3)',rejected:'var(--red)'};
+  // 'entered' closes the loop. Without it a setup you had already traded stayed
+  // on the watchlist and kept being offered by the options router, so the list
+  // never got shorter and the same idea came round again after it was taken.
+  const bLabel={watch:'⏳ Watching',skipped:'⏭ Skipped',rejected:'❌ Rejected',
+                entered:'✅ Traded'};
+  const bColor={watch:'var(--gold)',skipped:'var(--fg3)',rejected:'var(--red)',
+                entered:'var(--green)'};
   body.innerHTML=list.map(d=>{
     const dt=d.analysisDate?d.analysisDate.slice(0,10):'—';
     const lbl=bLabel[d.status]||d.status;
@@ -10833,18 +10998,69 @@ function ctaStockCompare(d){
 // store, shown where you look for it — and ordered by what is closest to
 // triggering, because that is the only ordering that changes what you do next.
 function wlEntryOf(d){
+  // Order matters. The row's own entry was never consulted at all, so an idea
+  // saved without a stockScenario fell through to `resistance` -- which on an
+  // Acorn row is the TARGET, not the entry. That compares today's price against
+  // the target and calls the gap "distance to entry". The published entry is
+  // the entry; resistance stays last, because on an analyzer row the breakout
+  // level really is the entry and nothing else carries it.
   const sc=d.stockScenario||{};
-  const e=parseFloat(sc.entry);
-  if(isFinite(e))return e;
-  const r=parseFloat(d.resistance);
-  return isFinite(r)?r:null;
+  const cands=[sc.entry,(d.published||{}).entry,d.entry,d.resistance];
+  for(var i=0;i<cands.length;i++){
+    const v=parseFloat(cands[i]);
+    if(isFinite(v)&&v>0)return v;
+  }
+  return null;
 }
 function wlProx(d){
   const entry=wlEntryOf(d);
-  const px=(window._wlPrices||{})[(d.ticker||'').toUpperCase()];
+  // _wlPrices only exists after "Check prices" and is never persisted, so on
+  // every reload the whole list went unpriced -- nothing sorted, nothing
+  // grouped, every row equally unreadable. The import already stored a price
+  // per idea; use it when there is no fresher quote, and say which it was.
+  const live=(window._wlPrices||{})[(d.ticker||'').toUpperCase()];
+  const px=isFinite(live)?live:parseFloat(d.livePrice);
   if(!entry||!isFinite(px))return null;
   const pct=((px-entry)/entry)*100;
-  return{entry:entry,px:px,pct:pct,abs:Math.abs(pct)};
+  return{entry:entry,px:px,pct:pct,abs:Math.abs(pct),
+         stale:!isFinite(live),asOf:(isFinite(live)?null:(d.livePriceDay||''))};
+}
+
+// ── TRIAGE ───────────────────────────────────────────────────────────────
+// Thirty-odd ideas in one flat list is the same problem as the broker screen
+// it was meant to replace. These are the gates already written down elsewhere
+// in the system -- the plan must agree with itself, R:R must clear the floor
+// in the settings, and the risk must fit the per-trade cap -- applied once, up
+// front, so what is left is sorted by whether it can be acted on today.
+const WL_BANDS=[
+  {k:'ready',  label:'Ready now',            note:'at or through entry, and every rule passes'},
+  {k:'close',  label:'Close to entry',       note:'within 3% \u2014 worth a look today'},
+  {k:'waiting',label:'Waiting for the level',note:'rules pass, price is not there yet'},
+  {k:'needs',  label:'Needs something from you',note:'no stop, or no price to judge it by'},
+  {k:'blocked',label:'Fails a rule',         note:'kept for the record, not for today'}
+];
+function wlTriage(d){
+  const p=wlProx(d);
+  const sc=(d.stockScenario&&d.stockScenario.entry)?d.stockScenario:d;
+  const dir=sc.direction||d.direction;
+  const entry=parseFloat(sc.entry), stop=parseFloat(sc.stop), target=parseFloat(sc.target);
+  const fault=(typeof atPlanFault==='function')?atPlanFault(dir,entry,stop,target):null;
+  if(fault)return{band:'blocked',why:fault,prox:p};
+  if(!(stop>0))return{band:'needs',why:'No stop published \u2014 set one and the size and R:R follow.',prox:p};
+  const risk=Math.abs(entry-stop), rew=Math.abs(target-entry);
+  const rr=(risk>0&&rew>0)?rew/risk:null;
+  const floor=parseFloat(state.settings&&state.settings.minRR)||0;
+  if(floor>0&&rr!=null&&rr<floor)
+    return{band:'blocked',why:'R:R 1:'+rr.toFixed(2)+' is below your 1:'+floor+' floor.',prox:p,rr:rr};
+  const cap=(typeof atRiskBudget==='function'?atRiskBudget().budget:0)
+            ||(state.settings&&state.settings.maxLossPerTrade)||0;
+  const fit=(risk>0&&cap>0)?Math.floor(cap/risk):null;
+  if(fit!=null&&fit<1)
+    return{band:'blocked',why:'One share risks $'+fmt(risk,2)+', over your $'+fmt(cap,0)+' cap.',prox:p,rr:rr};
+  if(!p)return{band:'needs',why:'No price yet \u2014 press Check prices.',prox:null,rr:rr,fit:fit};
+  if(p.abs<=1)  return{band:'ready', prox:p,rr:rr,fit:fit};
+  if(p.abs<=3)  return{band:'close', prox:p,rr:rr,fit:fit};
+  return{band:'waiting',prox:p,rr:rr,fit:fit};
 }
 
 async function wlRefreshPrices(){
@@ -10872,50 +11088,106 @@ async function wlRefreshPrices(){
 function wlOppsHtml(){
   const all=(state.discoveries||[]);
   const watching=all.filter(d=>d.status==='watch');
-  const priced=watching.map(d=>({d:d,p:wlProx(d)})).filter(x=>x.p);
-  priced.sort((a,b)=>a.p.abs-b.p.abs);
-  const stamp=window._wlPricesAt?('last checked '+window._wlPricesAt):'prices not checked yet';
+  const stamp=window._wlPricesAt?('quotes checked '+window._wlPricesAt)
+    :(watching.some(d=>{const p=wlProx(d);return p&&p.stale;})
+      ?'prices from the last import — press Check prices for live'
+      :'prices not checked yet');
   let html='<div style="margin-bottom:22px">'
     +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:9px;padding-bottom:6px;border-bottom:1px solid var(--border)">'
       +'<span style="font-weight:700;font-size:13px;color:var(--blue)">🎯 Opportunities — Watching ('+watching.length+')</span>'
       +'<span style="font-size:11px;color:var(--fg3)">'+stamp+'</span>'
       +'<button id="wl-refresh" onclick="wlRefreshPrices()" style="margin-left:auto;padding:4px 11px;border-radius:6px;border:1px solid var(--border2);background:transparent;color:var(--fg2);font-size:11px;cursor:pointer">↻ Check prices</button>'
     +'</div>';
+  // No early return. The traded and rejected lists below are exactly what you
+  // want when the watchlist is empty -- that is when you go looking for
+  // something to put back on it.
   if(!watching.length){
-    return html+'<div style="font-size:12px;color:var(--fg3);padding:10px 0">Nothing on the watchlist. Save an opportunity from the Opportunities screen and it appears here.</div></div>';
+    html+='<div style="font-size:12px;color:var(--fg3);padding:10px 0">Nothing on the watchlist right now.</div>';
   }
-  if(priced.length){
-    html+='<div style="font-size:11px;color:var(--fg3);margin-bottom:7px">Closest to triggering first · ● at entry · ○ within 3%</div>';
-    html+=priced.map(x=>{
-      const d=x.d,p=x.p;
-      const at=p.abs<=1, near=p.abs<=3;
-      const col=at?'var(--gold)':near?'var(--blue)':'var(--fg3)';
-      const tag=at?'● AT ENTRY':near?'○ CLOSE':(p.pct>0?'above':'below');
-      return '<div style="display:flex;align-items:center;gap:11px;padding:7px 10px;margin-bottom:5px;border:1px solid '+(at?'rgba(245,166,35,.45)':'var(--border)')+';border-radius:8px;background:'+(at?'var(--gold-bg)':'var(--s1)')+';flex-wrap:wrap">'
-        +'<span style="font-weight:800;font-size:14px;color:var(--blue);min-width:56px">'+(d.ticker||'')+'</span>'
-        +'<span style="font-size:10px;font-weight:700;color:'+col+';min-width:74px">'+tag+'</span>'
-        +'<span style="font-family:var(--mono);font-size:11px;color:var(--fg2)">$'+fmt(p.px,2)+' vs entry $'+fmt(p.entry,2)+'</span>'
-        +'<span style="font-family:var(--mono);font-size:11px;font-weight:700;color:'+col+'">'+(p.pct>=0?'+':'')+p.pct.toFixed(1)+'%</span>'
-        +(d.optionPlan?'<span style="font-size:10px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid #A78BFA;color:#A78BFA">'+d.optionPlan.type+' $'+fmt(d.optionPlan.strike,2)+(d.optionPlan.expiry?' · '+d.optionPlan.expiry.slice(5):'')+'</span>':'')
-        +(d.setup?'<span style="font-size:11px;color:var(--fg3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+d.setup+'</span>':'')
-        +'<span style="margin-left:auto;display:flex;gap:5px">'
-          +'<button onclick="oreAnalyzeDiscovery('+d.id+')" style="padding:3px 9px;border-radius:5px;border:1px solid var(--border2);background:transparent;color:var(--fg2);font-size:10px;cursor:pointer">↻ Analyze</button>'
-          +(wlEntryOf(d)?'<button onclick="atAlertAdd(\''+(d.ticker||'')+'\','+wlEntryOf(d)+',\''+((p.pct<0)?'up':'down')+'\',\'Watchlist entry\')" style="padding:3px 9px;border-radius:5px;border:1px solid rgba(251,185,36,.35);background:var(--gold-bg);color:var(--gold);font-size:10px;cursor:pointer">🔔</button>':'')
-        +'</span>'
-      +'</div>';
-    }).join('');
+
+  // One pass, then grouped. The flat list meant reading all of them to find the
+  // two that mattered, which is the job this screen exists to remove.
+  const graded=watching.map(d=>({d:d,t:wlTriage(d)}));
+  if(watching.length){
+  const byBand={};
+  graded.forEach(g=>{(byBand[g.t.band]=byBand[g.t.band]||[]).push(g);});
+  Object.keys(byBand).forEach(k=>byBand[k].sort((a,b)=>{
+    const pa=a.t.prox?a.t.prox.abs:1e9, pb=b.t.prox?b.t.prox.abs:1e9;
+    if(pa!==pb)return pa-pb;
+    const ra=a.t.rr||0, rb=b.t.rr||0;
+    return rb-ra;
+  }));
+
+  const counts=WL_BANDS.filter(b=>(byBand[b.k]||[]).length)
+    .map(b=>b.label+' '+byBand[b.k].length);
+  html+='<div style="font-size:11px;color:var(--fg3);margin-bottom:10px">'+counts.join('  ·  ')+'</div>';
+
+  const row=g=>{
+    const d=g.d, t=g.t, p=t.prox;
+    const at=p&&p.abs<=1, near=p&&p.abs<=3;
+    const col=t.band==='blocked'?'var(--red)':at?'var(--gold)':near?'var(--blue)':'var(--fg3)';
+    const tag=t.band==='blocked'?'⛔ BLOCKED'
+             :t.band==='needs'?'⚙ NEEDS YOU'
+             :at?'● AT ENTRY':near?'○ CLOSE'
+             :(p?((p.pct>0?'above':'below')):'no price');
+    return '<div style="display:flex;align-items:center;gap:11px;padding:7px 10px;margin-bottom:5px;border:1px solid '
+      +(at?'rgba(245,166,35,.45)':'var(--border)')+';border-radius:8px;background:'
+      +(at?'var(--gold-bg)':'var(--s1)')+';flex-wrap:wrap'+(t.band==='blocked'?';opacity:.72':'')+'">'
+      +'<span style="font-weight:800;font-size:14px;color:var(--blue);min-width:56px">'+(d.ticker||'')+'</span>'
+      +'<span style="font-size:10px;font-weight:700;color:'+col+';min-width:84px">'+tag+'</span>'
+      +(p?('<span style="font-family:var(--mono);font-size:11px;color:var(--fg2)">$'+fmt(p.px,2)
+          +' vs entry $'+fmt(p.entry,2)+(p.stale?' <span style="color:var(--fg3)">(at import)</span>':'')+'</span>'
+        +'<span style="font-family:var(--mono);font-size:11px;font-weight:700;color:'+col+'">'
+          +(p.pct>=0?'+':'')+p.pct.toFixed(1)+'%</span>'):'')
+      +(t.rr!=null?('<span style="font-size:10px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid '
+          +(t.rr>=2?'var(--green)':'var(--border2)')+';color:'+(t.rr>=2?'var(--green)':'var(--fg3)')
+          +'">R:R 1:'+t.rr.toFixed(2)+'</span>'):'')
+      +(t.fit?('<span style="font-size:10px;color:var(--fg3)">'+t.fit+' sh fits</span>'):'')
+      +(d.optionPlan?('<span style="font-size:10px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid #A78BFA;color:#A78BFA">'
+          +d.optionPlan.type+' $'+fmt(d.optionPlan.strike,2)
+          +(d.optionPlan.expiry?' · '+d.optionPlan.expiry.slice(5):'')+'</span>'):'')
+      +(t.why?('<span style="font-size:11px;color:'+(t.band==='blocked'?'var(--red)':'var(--gold)')
+          +';flex:1 1 100%;line-height:1.5">'+t.why+'</span>'):'')
+      +(d.setup&&!t.why?('<span style="font-size:11px;color:var(--fg3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+d.setup+'</span>'):'')
+      +'<span style="margin-left:auto;display:flex;gap:5px">'
+        +'<button onclick="oreAnalyzeDiscovery('+d.id+')" style="padding:3px 9px;border-radius:5px;border:1px solid var(--border2);background:transparent;color:var(--fg2);font-size:10px;cursor:pointer">↻ Analyze</button>'
+        +((t.band==='ready'||t.band==='close')?('<button onclick="oreDiscoveryToStock('+d.id+')" style="padding:3px 9px;border-radius:5px;border:1px solid rgba(34,197,94,.4);background:rgba(34,197,94,.08);color:var(--green);font-size:10px;font-weight:700;cursor:pointer">Trade</button>'):'')
+        +(wlEntryOf(d)?('<button onclick="atAlertAdd(\''+(d.ticker||'')+'\','+wlEntryOf(d)+',\''+((p&&p.pct<0)?'up':'down')+'\',\'Watchlist entry\')" style="padding:3px 9px;border-radius:5px;border:1px solid rgba(251,185,36,.35);background:var(--gold-bg);color:var(--gold);font-size:10px;cursor:pointer">🔔</button>'):'')
+        +'<button onclick="oreSetDiscoveryStatus('+d.id+',\'rejected\')" title="Reject — keeps the record, and you can move it back" style="padding:3px 8px;border-radius:5px;border:1px solid var(--border);background:transparent;color:var(--fg3);font-size:10px;cursor:pointer">✕</button>'
+      +'</span>'
+    +'</div>';
+  };
+
+  // The bands that need acting on are open; the rest are collapsed, because a
+  // list you have to scroll past is a list you stop reading.
+  WL_BANDS.forEach(b=>{
+    const set=byBand[b.k]||[]; if(!set.length)return;
+    const open=(b.k==='ready'||b.k==='close');
+    html+='<details'+(open?' open':'')+' style="margin-bottom:11px">'
+      +'<summary style="cursor:pointer;font-size:11px;font-weight:700;color:'
+        +(b.k==='ready'?'var(--gold)':b.k==='blocked'?'var(--fg3)':'var(--fg2)')
+        +';padding:4px 0;list-style:none">'
+        +b.label+' <span style="color:var(--fg3);font-weight:400">('+set.length+') — '+b.note+'</span>'
+      +'</summary>'
+      +'<div style="margin-top:6px">'+set.map(row).join('')+'</div>'
+    +'</details>';
+  });
   }
-  const unpriced=watching.filter(d=>!wlProx(d));
-  if(unpriced.length){
-    html+='<div style="font-size:11px;color:var(--fg3);margin:9px 0 5px">'+unpriced.length+' without a price check'+(priced.length?'':' — press Check prices')+(unpriced.some(d=>!wlEntryOf(d))?' or an entry level':'')+'</div>';
-    html+='<div style="display:flex;gap:6px;flex-wrap:wrap">'+unpriced.map(d=>
-      '<span onclick="oreAnalyzeDiscovery('+d.id+')" title="Analyze '+(d.ticker||'')+'" style="cursor:pointer;font-size:11px;font-weight:700;color:var(--fg2);border:1px solid var(--border);border-radius:14px;padding:3px 10px">'+(d.ticker||'')+'</span>').join('')+'</div>';
+
+  const traded=all.filter(d=>d.status==='entered');
+  if(traded.length){
+    html+='<div style="font-size:11px;color:var(--fg3);margin:12px 0 5px">Traded ('+traded.length+') — manage these in the trade log</div>'
+      +'<div style="display:flex;gap:6px;flex-wrap:wrap">'+traded.map(d=>
+        '<span style="font-size:11px;color:var(--green);border:1px solid rgba(34,197,94,.35);border-radius:14px;padding:3px 10px">'
+        +(d.ticker||'')+(d.enteredOn?(' · '+d.enteredOn):'')+'</span>').join('')+'</div>';
   }
-  const other=all.filter(d=>d.status!=='watch');
+  const other=all.filter(d=>d.status!=='watch'&&d.status!=='entered');
   if(other.length){
-    html+='<div style="font-size:11px;color:var(--fg3);margin:12px 0 5px">Skipped or rejected ('+other.length+')</div>'
+    html+='<div style="font-size:11px;color:var(--fg3);margin:12px 0 5px">Skipped or rejected ('+other.length+') — click to put one back on watch</div>'
       +'<div style="display:flex;gap:6px;flex-wrap:wrap">'+other.map(d=>
-        '<span style="font-size:11px;color:var(--fg3);border:1px solid var(--border);border-radius:14px;padding:3px 10px;opacity:.7">'+(d.ticker||'')+' · '+d.status+'</span>').join('')+'</div>';
+        '<span onclick="oreSetDiscoveryStatus('+d.id+',\'watch\')" title="Move back to Watching" '
+        +'style="cursor:pointer;font-size:11px;color:var(--fg3);border:1px solid var(--border);border-radius:14px;padding:3px 10px;opacity:.7">'
+        +(d.ticker||'')+' · '+d.status+'</span>').join('')+'</div>';
   }
   return html+'</div>';
 }
@@ -12304,6 +12576,14 @@ function oreQueueDecision(i,status){
     // was a dead end: reviewable, never enterable.
     stockScenario:{direction:item.direction,entry:m.entry,stop:m.stop,
                    target:m.target,shares:m.shares},
+    // What the service actually published, kept apart from anything derived
+    // later. Opening an idea used to push its stop into the analyzer's
+    // "support" box and its target into "resistance", then recompute an entry
+    // from the chart -- so the three numbers on screen were never the three
+    // numbers Acorn gave, and the published entry was not shown at all.
+    published:{source:(item.source||'acorn_wealth'),direction:item.direction,
+               entry:m.entry,stop:m.stop,target:m.target,
+               date:new Date().toISOString().slice(0,10)},
     // Where price was when it was held, and the report's own view of it, so
     // the row still means something a week later.
     livePrice:(item.livePrice!=null?item.livePrice:null),
@@ -14799,7 +15079,10 @@ function woLadder(rec,exp,plan){
 // Chains load per symbol on demand, one call each, cached 12 hours. Loading every
 // watchlist name on render would burn the API budget on names nowhere near entry.
 function woOpps(){
-  const ds=(state.discoveries||[]).filter(d=>d&&d.ticker&&String(d.status||'')!=='rejected');
+  // Only ideas still open for a decision. A rejected one is done with, and a
+  // traded one is a position to manage, not an opportunity to price.
+  const ds=(state.discoveries||[]).filter(d=>d&&d.ticker
+    &&['rejected','entered'].indexOf(String(d.status||''))<0);
   const out=ds.map(d=>{
     const plan=woPlan(d);
     let prox=null;

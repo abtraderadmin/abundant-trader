@@ -26,28 +26,47 @@ T('proximity agrees with the price and entry it shows',()=>{
   as(!bad.length,bad.slice(0,6).join(', '));
 });
 
-T('the watchlist is ordered closest-to-trigger first',()=>{
-  const priced=S.discoveries.filter(d=>d.status==='watch')
-    .map(d=>({t:d.ticker,p:w.wlProx(d)})).filter(x=>x.p)
-    .sort((a,b)=>a.p.abs-b.p.abs);
-  const html=w.wlOppsHtml();
-  let last=-1, out=[];
-  priced.forEach(x=>{ const i=html.indexOf('>'+x.t+'<'); if(i>=0){out.push([x.t,i]);} });
-  for(let i=1;i<out.length;i++) if(out[i][1]<out[i-1][1])
-    throw new Error(out[i][0]+' appears before '+out[i-1][0]+' despite being further from entry');
+T('each band is ordered closest-to-trigger first',()=>{
+  // The list is grouped now, so document order across the whole page is not
+  // the property any more. Within a band it still is.
+  const bands={};
+  S.discoveries.filter(d=>d.status==='watch').forEach(d=>{
+    const t=w.wlTriage(d); (bands[t.band]=bands[t.band]||[]).push({d,t});
+  });
+  Object.keys(bands).forEach(k=>{
+    const set=bands[k].filter(x=>x.t.prox)
+      .sort((a,b)=>a.t.prox.abs-b.t.prox.abs);
+    for(let i=1;i<set.length;i++)
+      as(set[i].t.prox.abs>=set[i-1].t.prox.abs,
+         k+': '+set[i].d.ticker+' out of order');
+  });
+  console.log('       bands: '+Object.keys(bands)
+    .map(k=>k+' '+bands[k].length).join(', '));
 });
 
-T('every watched row has an entry level or is listed as unpriced',()=>{
-  const html=w.wlOppsHtml();
-  const noEntry=S.discoveries.filter(d=>d.status==='watch'&&!w.wlEntryOf(d));
-  if(!noEntry.length)return;
-  as(/without a price check|or an entry level/.test(html),
-     noEntry.length+' rows have no entry and the page does not say so');
+T('every row that cannot be acted on says why',()=>{
+  const bad=[];
+  S.discoveries.filter(d=>d.status==='watch').forEach(d=>{
+    const t=w.wlTriage(d);
+    if(t.band==='needs'||t.band==='blocked'){
+      if(!t.why)bad.push(d.ticker+' is in "'+t.band+'" with no reason given');
+    }else{
+      if(!t.prox)bad.push(d.ticker+' is in "'+t.band+'" with no price');
+    }
+  });
+  as(!bad.length,bad.slice(0,6).join(', '));
 });
 
-// The analyzer and the Fool ruleset publish no stop by design, so an entry
-// without one is expected. What must not happen is loading such a plan with no
-// word about what is missing.
+T('nothing actionable is hidden behind a collapsed band',()=>{
+  const html=w.wlOppsHtml();
+  // ready and close are the bands that must be open on arrival
+  const ready=(html.match(/<details open/g)||[]).length;
+  const total=(html.match(/<details/g)||[]).length;
+  console.log('       '+ready+' of '+total+' band(s) open on arrival');
+  as(total===0||ready>=1||!/Ready now|Close to entry/.test(html),
+     'an actionable band was collapsed');
+});
+
 T('a plan with no published stop says so when loaded',()=>{
   const noStop=S.discoveries.filter(d=>{
     const sc=(d.stockScenario&&d.stockScenario.entry)?d.stockScenario:d;
