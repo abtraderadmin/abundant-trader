@@ -12068,7 +12068,59 @@ const TICKER_NOISE=new Set(('THE AND FOR NOT BUT ARE WAS WERE HAS HAD HAVE WILL 
 'JAN FEB MAR APR JUN JUL AUG SEP SEPT OCT NOV DEC '+
 'PRICE CHANGE VOLUME LAST BID ASK QTY SHARES COST VALUE GAIN TOTAL NAME TYPE SIDE SYMBOL TICKER STOCK COLUMN AVG PCT '+
 'INC LLC LTD CORP PLC REIT REITS CLASS COMMON ORDINARY PREFERRED GROUP HOLDING HOLDINGS TRUST FUND INDEX DAILY SECTOR '+
-'AM PM EST EDT UTC BMO AMC TBD NA OK').split(/\s+/));
+'AM PM EST EDT UTC BMO AMC TBD NA OK '+
+// Seen on real Motley Fool pages, where the loose scan is the fallback.
+'NASDAQ AMEX OTC OTCMKTS BATS CBOE TSX LSE DSP ARR FAQ SEC IRA ROI CAGR TAM ARPU SAAS AI API APP FDA FTC DOJ GDP CPI FOMC ESG SPAC MOAT RISK WHY WHO FOOL ADVISOR BREAKERS NEW REC RECS TERMS USE PRIVACY POLICY HOME MENU LOGIN LOGOUT').split(/\s+/));
+
+// ── MOTLEY FOOL ──────────────────────────────────────────────────────────
+// Fool publishes no entry, stop or target -- that is what the 'fool' ruleset
+// above is for -- so the only job here is getting the right symbols out. There
+// was no Fool parser at all, so a paste fell through to the loose ticker scan,
+// which reads any run of capitals as a symbol. On a real page that returned
+// NASDAQ, DSP, TASER, ARR and FAQ alongside the three actual recommendations:
+// five junk rows out of eight, each needing rejecting by hand.
+//
+// Fool always writes the exchange with the symbol -- "The Trade Desk (NASDAQ:
+// TTD)" -- so when that pattern is present it is the answer, and the loose
+// scan is not consulted at all. The company name in front of it comes along,
+// since on a no-levels idea the name is most of what you have to go on.
+// "NYSE American" carries a space, so the qualifier allows one.
+const FOOL_EXCH=/\((?:NASDAQ|NYSE(?:\s*(?:MKT|ARCA|AMERICAN))?|AMEX|OTC(?:\s*MKTS)?|BATS|CBOE|TSX|LSE)\s*:\s*([A-Z][A-Z.\-]{0,5})\)/gi;
+function oreParseMotleyFool(text,service){
+  if(!text)return[];
+  const svc=service||'motley_fool';
+  const out=[],seen={};
+  let m;
+  FOOL_EXCH.lastIndex=0;
+  while((m=FOOL_EXCH.exec(text))!==null){
+    const sym=String(m[1]||'').toUpperCase().replace(/[.\-]$/,'');
+    if(!sym||seen[sym])continue;
+    seen[sym]=true;
+    // The company name sits immediately before the bracket on the same line.
+    const head=text.slice(0,m.index);
+    const line=head.slice(head.lastIndexOf('\n')+1).trim();
+    const name=line.replace(/[\s–—\-:]+$/,'').slice(-80);
+    // Which Fool service recommended it, when it says.
+    const after=text.slice(m.index,m.index+400);
+    const byM=after.match(/\b(Stock Advisor|Rule Breakers|Everlasting Stocks|Hidden Gems)\b/i);
+    const dtM=after.match(/\b([A-Z][a-z]{2,8}\s+\d{1,2},\s*\d{4})\b/);
+    out.push({
+      ticker:sym, direction:'LONG', source:svc,
+      alertDate:dtM?dtM[1]:'', pattern:byM?byM[1]:'', entryText:'',
+      entry:null, stop:null, target1:null, target2:null,
+      target2Momentum:false, indicators:'', special:name||'', earnings:'',
+      headerNote:(name?name:'')+(byM?(' · '+byM[1]):''),
+      status:'queued', isDuplicate:false, existingDiscovery:null, addAnyway:false,
+      queueId: Date.now()+'_'+sym+'_'+Math.random().toString(36).slice(2,6),
+      importedAt: new Date().toISOString().slice(0,10),
+      _symbolsOnly:true
+    });
+  }
+  // A plain list of symbols with no exchange prefix still has to import, so
+  // the loose scan remains the fallback -- never the first choice.
+  if(!out.length)return oreParseTickerList(text,svc);
+  return out;
+}
 
 function oreParseTickerList(text,service){
   if(!text)return[];
@@ -12277,6 +12329,10 @@ function oreParseAlerts(){
   }
   // A spreadsheet export with a Symbol column is better than symbol-scraping:
   // it can carry entry, stop and targets straight across.
+  if(!parsed.length&&(service==='motley_fool'||/Motley Fool|Rule Breakers|Stock Advisor/i.test(rawText))){
+    parsed=oreParseMotleyFool(rawText,'motley_fool');
+    if(parsed.length)mode='Motley Fool recommendations';
+  }
   if(!parsed.length && oreLooksCsv(rawText)){
     parsed=oreParseCsv(rawText,service);
     if(parsed.length)mode=parsed.some(p=>!p._symbolsOnly)?'CSV with levels':'CSV symbols';
