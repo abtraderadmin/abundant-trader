@@ -2705,7 +2705,18 @@ function saveState(){
 }
 
 // ── FORMATTING ───────────────────────────────────────────────
-const fmt=(n,d=2)=>n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+// A missing number is a dash, not a thrown TypeError. woRouteRow reads r.bid,
+// which woRoute only carries when the chain quoted one -- an illiquid strike
+// with no bid took the ENTIRE Option Routes panel down with it, so a list of
+// good contracts vanished because one of them was thin. Any call site passing
+// a non-number was already broken; this makes it show a gap instead of a
+// blank screen.
+const fmt=(n,d=2)=>{
+  const v=(typeof n==='number')?n:parseFloat(n);
+  return isFinite(v)
+    ? v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d})
+    : '\u2014';
+};
 // Used in every money cell on the page. Coerced at source: an undefined
 // field used to render as "$NaN" in five places on the holdings table
 // alone, and guarding each call site would only hold until the next one.
@@ -14942,7 +14953,8 @@ function woPlan(d){
   // The fib projection is offered alongside instead, with one click to adopt it.
   if(target==null&&nearHigh&&fib&&!fib.blocked){ target=fib.value; targetSrc=fib.label; }
   if(target==null){ const r=woPick(sc.resistance,d.resistance); if(r!=null){target=r;targetSrc='resistance';} }
-  return{entry:entry,
+  return{did:d.id,         // so a route row can act on the idea it came from
+         entry:entry,
     stop:woPick(sc.stop,sc.invalidation,d.stop,d.invalidation),
     target:target,targetSrc:targetSrc,
     nearHigh:nearHigh,fib:fib,highRef:woHighRef(d),
@@ -15164,6 +15176,18 @@ function woRouteRow(r,rec,plan){
       +(r.thin?' <span style="color:var(--gold)">· thin — wide spread or low open interest</span>':'')
       +(r.overCap?' <span style="color:var(--gold)">· over your per-trade capital ceiling</span>':'')
     +'</div>'
+    // Everything needed to log this trade is on this row already -- strike,
+    // expiry, premium, delta, IV, spread, open interest. Without a way to act
+    // on it, the only route from "I have chosen this contract" to the journal
+    // was retyping nine fields by hand, which is where the flow stopped.
+    +'<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">'
+      +'<button class="btn" style="font-size:10px;padding:3px 10px" '
+      +'onclick="woTradeRoute(\''+String(plan&&plan.did||'').replace(/'/g,"\\'")+'\','
+        +(r.exp!=null?('\''+r.exp+'\''):'null')+','+(r.strike!=null?r.strike:'null')+')">'
+      +'Trade this contract</button>'
+      +'<span style="font-size:10px;color:var(--fg3)">fills the options planner with this '
+      +'strike, expiry and premium</span>'
+    +'</div>'
     +((rec&&plan)?woLadderHtml(woLadder(rec,r.exp,plan)):'')
     +'</div>';
 }
@@ -15182,6 +15206,71 @@ function woPanelEl(){
   el.style.cssText='margin-bottom:18px';
   if(host)host.appendChild(el); else anchor.insertBefore(el,anchor.firstChild);
   return el;
+}
+
+// ── ACTING ON AN OPTION ROUTE ────────────────────────────────────────────
+// The Option Routes list did all the work -- picked the strike, priced the
+// chain, worked the breakeven, graded the R:R -- and then offered no way to do
+// anything with it. Every decision meant leaving for another screen and
+// finding the row again, and logging the trade meant retyping nine fields that
+// were already on screen.
+function woSetStatus(id,status){
+  if(id==null)return;
+  if(typeof oreSetDiscoveryStatus==='function'){ oreSetDiscoveryStatus(id,status); }
+  else{
+    var d=(state.discoveries||[]).find(function(x){return x.id===id;});
+    if(d){ d.status=status; d.routeDecision=status; try{saveState();}catch(e){} }
+  }
+  try{woRender();}catch(e){}
+}
+function woTradeRoute(did,exp,strike){
+  var d=(state.discoveries||[]).find(function(x){return String(x.id)===String(did);});
+  if(!d){toast('Could not find the idea this route belongs to.','err');return;}
+  var sym=String(d.ticker||'').toUpperCase();
+  var rec=(woCache()||{})[sym];
+  var plan=woPlan(d);
+  var r=null;
+  try{
+    r=woRoutes(rec,plan).find(function(x){
+      return !x.err&&String(x.exp)===String(exp)
+        &&(strike==null||Math.abs(x.strike-strike)<1e-6);
+    });
+  }catch(e){}
+  if(!r){toast('That route is no longer priced — pull the chain again.','warn',8000);return;}
+
+  showScreen('options');
+  var g=function(i){return document.getElementById(i);};
+  var set=function(i,v){var e=g(i);if(e&&v!=null&&v!=='')e.value=v;};
+  setTimeout(function(){
+    set('o-ticker',sym);
+    set('o-date',(typeof atLocalDay==='function')?atLocalDay()
+        :new Date().toISOString().slice(0,10));
+    set('o-strike',r.strike);
+    set('o-strike-plan',r.strike);
+    set('o-expiry',r.exp);
+    // The premium actually payable, not the mid: you lift the ask.
+    set('o-cost',(r.ask!=null&&r.ask>0)?r.ask:r.cost);
+    if(g('o-contracts')&&!g('o-contracts').value)g('o-contracts').value=1;
+    set('o-price-now',plan.entry);
+    set('o-price-target',plan.target);
+    set('o-stop',plan.stop);
+    set('o-delta',r.delta);
+    set('o-iv',r.iv!=null?(r.iv*100).toFixed(1):'');
+    set('o-spread',r.spread);
+    set('o-oi',r.oi);
+    if(d.setup)set('o-setup',d.setup);
+    if(typeof setOptType==='function')setOptType(r.type==='put'?'PUT':'CALL');
+    if(typeof setODir==='function')setODir(plan.dir==='SHORT'?'BEARISH':'BULLISH');
+    // Same loop as the stock side: logging this marks the idea as traded so it
+    // leaves the watchlist instead of coming round again.
+    state._fromDiscovery=d.id;
+    if(typeof recalcO==='function')recalcO();
+    toast(sym+' '+String(r.type).toUpperCase()+' $'+fmt(r.strike,2)+' '+r.exp
+      +' loaded at the ask ($'+fmt((r.ask!=null&&r.ask>0)?r.ask:r.cost,2)
+      +'). Check the premium against the live chain before logging — this '
+      +'chain is from '+((rec&&rec.asOf)?(rec.asOf+' close'):'the last pull')+'.',
+      'ok',10000);
+  },120);
 }
 
 function woRender(){
@@ -15240,6 +15329,27 @@ function woRender(){
         +(p.entry!=null?'<span style="font-family:var(--mono);font-size:10px;color:var(--fg3)">e '+fmt(p.entry,2)+(p.stop!=null?' / s '+fmt(p.stop,2):'')+(p.target!=null?' / t '+fmt(p.target,2):'')+'</span>':'')
         +'<span style="font-size:10px;color:var(--fg3)">'+(p.dir==='SHORT'?'puts':'calls')+'</span>'
         +'<span style="margin-left:auto;font-size:11px;color:var(--fg3)">'+(rec?'priced':'not priced')+' ▾</span>'
+      +'</div>'
+      // A verdict with no way to act on it is just a label. These are the same
+      // three decisions the watchlist offers, on the screen where the options
+      // work actually happens -- the list had none of them, so every decision
+      // meant leaving for another screen and finding the row again.
+      +'<div onclick="event.stopPropagation()" style="display:flex;gap:6px;flex-wrap:wrap;'
+        +'align-items:center;padding:0 13px 9px;background:var(--bg2)">'
+        +'<button onclick="oreAnalyzeDiscovery('+(o.d.id!=null?JSON.stringify(o.d.id):'null')+')" '
+        +'style="padding:3px 9px;border-radius:5px;border:1px solid var(--border2);'
+        +'background:transparent;color:var(--fg2);font-size:10px;cursor:pointer">\u21bb Analyze</button>'
+        +'<button onclick="oreDiscoveryToStock('+(o.d.id!=null?JSON.stringify(o.d.id):'null')+')" '
+        +'style="padding:3px 9px;border-radius:5px;border:1px solid var(--border2);'
+        +'background:transparent;color:var(--fg2);font-size:10px;cursor:pointer" '
+        +'title="Trade the shares instead of the option">Trade shares</button>'
+        +'<button onclick="woSetStatus('+(o.d.id!=null?JSON.stringify(o.d.id):'null')+',\'skipped\')" '
+        +'style="padding:3px 9px;border-radius:5px;border:1px solid var(--border);'
+        +'background:transparent;color:var(--fg3);font-size:10px;cursor:pointer">Skip</button>'
+        +'<button onclick="woSetStatus('+(o.d.id!=null?JSON.stringify(o.d.id):'null')+',\'rejected\')" '
+        +'style="padding:3px 9px;border-radius:5px;border:1px solid rgba(239,68,68,.35);'
+        +'background:transparent;color:var(--red);font-size:10px;cursor:pointer" '
+        +'title="Rejecting keeps the record \u2014 you can put it back on watch">Reject</button>'
       +'</div>'
       +'<div id="wo-d-'+i+'" hidden style="padding:4px 13px 11px">'+prov+inner+'</div></div>';
   }).join('');
