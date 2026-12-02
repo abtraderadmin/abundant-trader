@@ -13569,6 +13569,42 @@ async function atReconcileBlob(){
 // that holds nothing — a fresh browser, or one that has never synced. Every
 // other case is settled by the per-row pulls below, which merge table by
 // table and keep an unsent local edit over the remote copy.
+// Local positions the mirror has never heard of get pushed, without waiting
+// for an edit to trigger a save.
+//
+// A save made before the portfolio had been imported sent zero rows and
+// tombstoned all 39 mirrored positions -- and because that push also wrote an
+// empty signature map, the only thing standing between the server and a full
+// restore was a push. But a push only happens on saveState(), and opening the
+// app changes nothing, so the repair never fired: the cost basis and
+// acquisition dates behind the year-end write-off sat flagged deleted while
+// the device holding them did nothing about it. "Open it and let it save" is
+// not a recovery path for a data-integrity problem.
+//
+// Gated on the mirror not knowing about positions this device holds, so it
+// fires exactly once and only where there is something to recover. The pull
+// merges rather than replaces, so the local copy was never at risk.
+async function atRepairHoldingsMirror(){
+  try{
+    if(!atUser||!state.stockHoldings)return false;
+    var held=0;
+    Object.keys(state.stockHoldings).forEach(function(k){
+      var a=state.stockHoldings[k];
+      if(a&&Array.isArray(a.positions))held+=a.positions.length;
+    });
+    if(!held)return false;
+    var sig=atSigGet('at_holdings_sig');
+    if(sig&&Object.keys(sig).length)return false;   // already mirrored
+    console.log('[AT] holdings mirror knows nothing about '+held
+      +' local position(s) — pushing them');
+    var ok=await atPushHoldings();
+    if(ok&&typeof toast==='function'){
+      toast(held+' position'+(held===1?'':'s')+' restored to the cloud backup.','ok',8000);
+    }
+    return ok;
+  }catch(e){ console.warn('[AT] holdings repair threw',e); return false; }
+}
+
 async function atReconcile(){
   await atReconcileBlob();
   // Each pull is independent: one failing must not stop the others.
@@ -13584,6 +13620,9 @@ async function atReconcile(){
     try{ if(typeof pulls[i][1]==='function')await pulls[i][1](); }
     catch(e){console.warn('[AT] '+pulls[i][0]+' pull threw',e);}
   }
+  // After the pulls, so the signature map reflects what the server actually
+  // holds before deciding whether anything needs recovering.
+  await atRepairHoldingsMirror();
 }
 
 // ── Auth UI ───────────────────────────────────────────────────
