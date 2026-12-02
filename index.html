@@ -11008,6 +11008,40 @@ function ctaStockCompare(d){
 // the Opportunity Review Engine lived at the bottom of another screen. Same
 // store, shown where you look for it — and ordered by what is closest to
 // triggering, because that is the only ordering that changes what you do next.
+// Setting a stop from the watchlist row. Everything else about the idea is
+// already there -- entry, target, direction -- so this is the one number
+// standing between an analyzer idea and a gradeable plan. Refused rather than
+// saved when it contradicts the direction, because a stop on the wrong side is
+// not a plan with a flaw, it is not a plan.
+function wlSetStop(id){
+  var d=(state.discoveries||[]).find(function(x){return String(x.id)===String(id);});
+  if(!d){toast('Could not find that idea.','err');return;}
+  var el=document.getElementById('wl-stop-'+id);
+  var v=parseFloat(el&&el.value);
+  if(!isFinite(v)||v<=0){toast('Enter the price you would get out at.','warn');return;}
+  var sc=(d.stockScenario&&d.stockScenario.entry)?d.stockScenario:null;
+  var entry=(typeof wlEntryOf==='function')?wlEntryOf(d):(sc?sc.entry:d.entry);
+  var dir=(sc&&sc.direction)||d.direction||'LONG';
+  var target=(sc&&sc.target)||d.target;
+  var fault=(typeof atPlanFault==='function')?atPlanFault(dir,entry,v,target):null;
+  if(fault){toast('Not set — '+fault,'err',9000);return;}
+  if(!d.stockScenario)d.stockScenario={};
+  d.stockScenario.direction=dir;
+  d.stockScenario.entry=entry;
+  if(target!=null)d.stockScenario.target=target;
+  d.stockScenario.stop=v;
+  d.stop=v;
+  d.stopSetByUser=true;       // so it is clear this was not published
+  try{saveState();}catch(e){}
+  var t=(typeof wlTriage==='function')?wlTriage(d):null;
+  try{watchlistRender();}catch(e){}
+  var band=t?(WL_BANDS.filter(function(b){return b.k===t.band;})[0]||{}).label:'';
+  toast((d.ticker||'')+' stop set at $'+fmt(v,2)
+    +(t&&t.rr!=null?(' — R:R 1:'+t.rr.toFixed(2)):'')
+    +(t&&t.fit?(', '+t.fit+' share'+(t.fit===1?'':'s')+' fit your cap'):'')
+    +(band?('. Now in “'+band+'”.'):''),'ok',9000);
+}
+
 function wlEntryOf(d){
   // Order matters. The row's own entry was never consulted at all, so an idea
   // saved without a stockScenario fell through to `resistance` -- which on an
@@ -11057,7 +11091,38 @@ function wlTriage(d){
   const entry=parseFloat(sc.entry), stop=parseFloat(sc.stop), target=parseFloat(sc.target);
   const fault=(typeof atPlanFault==='function')?atPlanFault(dir,entry,stop,target):null;
   if(fault)return{band:'blocked',why:fault,prox:p};
-  if(!(stop>0))return{band:'needs',why:'No stop published \u2014 set one and the size and R:R follow.',prox:p};
+  if(!(stop>0)){
+    // Three different problems were reading as one. An idea with no levels at
+    // all does not need a stop typed into it, it needs analysing -- saying
+    // "no stop published" sent you looking for a field to fill on a row that
+    // has nothing to fill it against.
+    if(!(entry>0))
+      return{band:'needs',why:'No levels saved \u2014 run Analyze to get an entry, '
+        +'stop and target before this can be judged.',prox:p,noLevels:true};
+    // The analyzer already worked out the level a stop belongs at; it just was
+    // never adopted as one. Offer it rather than make it be looked up.
+    const long=String(dir||'LONG').toUpperCase()!=='SHORT';
+    const sug=parseFloat(long?d.support:d.resistance);
+    const ok=isFinite(sug)&&sug>0&&(long?sug<entry:sug>entry);
+    // What the suggestion would actually give, worked out now rather than
+    // after it is committed. Four of the five analyzer ideas on hand fail the
+    // R:R floor once their support is adopted as the stop -- that is worth
+    // knowing before typing, not after.
+    var sRR=null, sFit=null;
+    if(ok&&target>0){
+      var sRisk=Math.abs(entry-sug), sRew=Math.abs(target-entry);
+      if(sRisk>0){
+        sRR=sRew/sRisk;
+        var sCap=(typeof atRiskBudget==='function'?atRiskBudget().budget:0)
+                 ||(state.settings&&state.settings.maxLossPerTrade)||0;
+        if(sCap>0)sFit=Math.floor(sCap/sRisk);
+      }
+    }
+    return{band:'needs',
+      why:'No stop published \u2014 set one and the size and R:R follow.',
+      prox:p, needStop:true, suggestStop:ok?sug:null, isShort:!long,
+      suggestRR:sRR, suggestFit:sFit};
+  }
   const risk=Math.abs(entry-stop), rew=Math.abs(target-entry);
   const rr=(risk>0&&rew>0)?rew/risk:null;
   const floor=parseFloat(state.settings&&state.settings.minRR)||0;
@@ -11159,6 +11224,35 @@ function wlOppsHtml(){
           +(d.optionPlan.expiry?' · '+d.optionPlan.expiry.slice(5):'')+'</span>'):'')
       +(t.why?('<span style="font-size:11px;color:'+(t.band==='blocked'?'var(--red)':'var(--gold)')
           +';flex:1 1 100%;line-height:1.5">'+t.why+'</span>'):'')
+      // One field, on the row. The alternative was a trip through Analyze to
+      // set a single number on an idea whose entry and target are already here.
+      +(t.needStop?('<span style="flex:1 1 100%;display:flex;gap:6px;align-items:center;'
+          +'flex-wrap:wrap;font-size:11px;margin-top:2px">'
+          +'<label for="wl-stop-'+d.id+'" style="color:var(--fg3)">Stop</label>'
+          +'<input id="wl-stop-'+d.id+'" type="number" step="0.01" inputmode="decimal" '
+            +'value="'+(t.suggestStop!=null?t.suggestStop:'')+'" '
+            +'onkeydown="if(event.key===\'Enter\'){event.preventDefault();wlSetStop('+d.id+')}" '
+            +'style="width:92px;padding:3px 7px;border-radius:5px;border:1px solid var(--border2);'
+            +'background:var(--s2);color:var(--fg);font-family:var(--mono);font-size:11px">'
+          +'<button onclick="wlSetStop('+d.id+')" style="padding:3px 10px;border-radius:5px;'
+            +'border:1px solid rgba(245,166,35,.45);background:var(--gold-bg);color:var(--gold);'
+            +'font-size:10px;font-weight:700;cursor:pointer">Set stop</button>'
+          +(t.suggestStop!=null
+            ? '<span style="color:var(--fg3)">from the '
+              +(t.isShort?'resistance':'support')+' the analyzer found'
+              +(t.suggestRR!=null
+                ? (' \u2014 gives <strong style="color:'
+                  +(t.suggestRR>=(parseFloat(state.settings&&state.settings.minRR)||0)
+                     ?'var(--green)':'var(--red)')+'">R:R 1:'+t.suggestRR.toFixed(2)+'</strong>'
+                  +(t.suggestFit?(' and '+t.suggestFit+' share'+(t.suggestFit===1?'':'s')):'')
+                  +(t.suggestRR<(parseFloat(state.settings&&state.settings.minRR)||0)
+                     ? ', under your floor \u2014 the target is too near this stop'
+                     : ''))
+                : '')
+              +'</span>'
+            : '<span style="color:var(--fg3)">no level below the entry was found \u2014 '
+              +'type the price you would get out at</span>')
+        +'</span>'):'')
       +(d.setup&&!t.why?('<span style="font-size:11px;color:var(--fg3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+d.setup+'</span>'):'')
       +'<span style="margin-left:auto;display:flex;gap:5px">'
         +'<button onclick="oreAnalyzeDiscovery('+d.id+')" style="padding:3px 9px;border-radius:5px;border:1px solid var(--border2);background:transparent;color:var(--fg2);font-size:10px;cursor:pointer">↻ Analyze</button>'
