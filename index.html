@@ -11161,6 +11161,147 @@ async function wlRefreshPrices(){
   watchlistRender();
 }
 
+// ── WHAT TO LOOK AT FIRST ────────────────────────────────────────────────
+// The bands answer "what state is each idea in". They do not answer "which one
+// do I open first", which is the actual question on arrival -- and with thirty
+// ideas across two instruments, reading bands top to bottom is still reading
+// thirty rows.
+//
+// One ranked list, stocks and options together. The gates already written down
+// decide whether an idea is eligible at all; the score only orders what is
+// left. Nothing is scored into the list that could not be traded today.
+//
+// On signal coverage, measured rather than assumed: of the thirty ideas on
+// hand, 13 have a price, 17 an R:R, 10 an EMA trend read and 6 an option plan.
+// So a missing trend read must not count against an idea -- absence of a read
+// is an unknown, not a negative. It lifts an idea when it agrees and demotes
+// one when the rulebook says wait, and does nothing at all when there is no
+// read. Weighting a field two thirds of the list does not have would rank by
+// which ideas happen to have been analysed most recently.
+function atTodayRank(){
+  const out=[], held=[];
+  const floor=parseFloat(state.settings&&state.settings.minRR)||0;
+  (state.discoveries||[]).forEach(function(d){
+    if(!d||d.status!=='watch')return;
+    const t=wlTriage(d);
+
+    // Hard gates first. These are disqualifiers, not penalties: an idea that
+    // fails one is not a lower-ranked trade, it is not a trade.
+    if(t.band==='blocked'){ held.push({d:d,t:t,why:t.why}); return; }
+    if(t.band==='needs'){ held.push({d:d,t:t,why:t.why}); return; }
+
+    let plan=null,gate=null;
+    try{ plan=woPlan(d); gate=woGate(plan); }catch(e){}
+    if(gate&&gate.s==='REJECT'){
+      held.push({d:d,t:t,why:'Regime: '+gate.why}); return;
+    }
+
+    const p=t.prox;
+    if(!p){ held.push({d:d,t:t,why:'No price yet — press Check prices.'}); return; }
+
+    // Actionability carries the most weight, because it is the only input that
+    // says whether today is the day.
+    let score = p.abs<=1 ? 100
+              : p.abs<=3 ? 75
+              : Math.max(0, 55 - (p.abs-3)*2);
+    const why=[];
+    // Precision that matches the band boundary. Rounding 3.04% to "3%" put a
+    // row scored as outside the close band next to one scored inside it, both
+    // reading "3% away" -- which looks like the ranking is wrong when it is
+    // the label that is lying.
+    if(p.abs<=1)why.push('at entry');
+    else if(p.abs<5)why.push(p.abs.toFixed(2)+'% away');
+    else why.push(p.abs.toFixed(1)+'% away');
+
+    if(gate&&gate.s==='OK'){ score+=12; why.push('trend agrees'); }
+    else if(gate&&gate.s==='WAIT'){ score-=20; why.push('trend says wait'); }
+    else why.push('no trend read');
+
+    if(t.rr!=null){
+      score+=Math.min(t.rr,4)*6;
+      why.push('R:R 1:'+t.rr.toFixed(2));
+    }
+
+    // Whether there is a choice of instrument, and what it costs.
+    let route=null;
+    try{
+      const rec=(woCache()||{})[String(d.ticker||'').toUpperCase()];
+      if(rec&&plan){
+        const rs=woRoutes(rec,plan).filter(function(r){return !r.err;});
+        if(rs.length){ route=rs[0]; score+=4; }
+      }
+    }catch(e){}
+
+    out.push({d:d,t:t,score:score,why:why,gate:gate,route:route,fit:t.fit});
+  });
+  out.sort(function(a,b){
+    if(b.score!==a.score)return b.score-a.score;
+    return (a.t.prox?a.t.prox.abs:1e9)-(b.t.prox?b.t.prox.abs:1e9);
+  });
+  return {ranked:out, held:held, floor:floor};
+}
+
+function atTodayHtml(limit){
+  const r=atTodayRank();
+  const n=limit||5;
+  const top=r.ranked.slice(0,n);
+  let h='<div style="margin-bottom:20px;border:1px solid var(--gold);border-radius:11px;'
+    +'background:var(--s2);padding:13px 15px">'
+    +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px">'
+      +'<span style="font-family:var(--cond);font-size:14px;font-weight:700;letter-spacing:.06em;'
+      +'color:var(--gold)">LOOK AT THESE FIRST</span>'
+      +'<span style="font-size:11px;color:var(--fg3)">'
+        +r.ranked.length+' of '+(r.ranked.length+r.held.length)+' can be traded today'
+        +(r.held.length?(' · '+r.held.length+' held back'):'')+'</span>'
+    +'</div>';
+  if(!top.length){
+    return h+'<div style="font-size:12px;color:var(--fg3);padding:7px 0;line-height:1.6">'
+      +'Nothing clears the gates right now. '
+      +(r.held.length?('All '+r.held.length+' are held back — the bands below say why for each.')
+                     :'Nothing is on the watchlist yet.')
+      +'</div></div>';
+  }
+  h+=top.map(function(x,i){
+    const d=x.d, p=x.t.prox, at=p.abs<=1;
+    const rt=x.route;
+    return '<div style="display:flex;align-items:center;gap:11px;padding:9px 0;'
+      +(i?'border-top:1px solid var(--border);':'')+'flex-wrap:wrap">'
+      +'<span style="font-family:var(--mono);font-size:11px;color:var(--fg3);min-width:16px">'+(i+1)+'</span>'
+      +'<span style="font-weight:800;font-size:15px;color:'+(at?'var(--gold)':'var(--blue)')
+        +';min-width:62px">'+(d.ticker||'')+'</span>'
+      +'<span style="font-size:11px;color:var(--fg2);flex:1 1 230px;line-height:1.5">'
+        +x.why.join(' · ')+'</span>'
+      +'<span style="font-size:11px;color:var(--fg3);flex:1 1 210px;line-height:1.5">'
+        +'<strong style="color:var(--fg2)">Shares</strong> '
+        +(x.fit?(x.fit+' fit your cap'):'size at the form')
+        +(rt?('<br><strong style="color:#A78BFA">Or</strong> the '+rt.exp+' $'+fmt(rt.strike,2)
+             +' '+String(rt.type).toLowerCase()+' at $'
+             +fmt(rt.ask!=null&&rt.ask>0?rt.ask:rt.cost,2)):'')
+      +'</span>'
+      +'<span style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">'
+        +'<button onclick="oreDiscoveryToStock('+JSON.stringify(d.id)+')" '
+        +'style="padding:4px 11px;border-radius:5px;border:1px solid rgba(34,197,94,.4);'
+        +'background:rgba(34,197,94,.08);color:var(--green);font-size:10px;font-weight:700;'
+        +'cursor:pointer">Trade shares</button>'
+        +(rt?('<button onclick="woTradeRoute('+JSON.stringify(String(d.id))+','
+          +JSON.stringify(rt.exp)+','+rt.strike+')" '
+          +'style="padding:4px 11px;border-radius:5px;border:1px solid rgba(167,139,250,.45);'
+          +'background:rgba(167,139,250,.08);color:#A78BFA;font-size:10px;font-weight:700;'
+          +'cursor:pointer">Trade the option</button>'):'')
+        +'<button onclick="oreAnalyzeDiscovery('+JSON.stringify(d.id)+')" '
+        +'style="padding:4px 10px;border-radius:5px;border:1px solid var(--border2);'
+        +'background:transparent;color:var(--fg2);font-size:10px;cursor:pointer">Analyze</button>'
+      +'</span>'
+    +'</div>';
+  }).join('');
+  if(r.ranked.length>n){
+    h+='<div style="font-size:10px;color:var(--fg3);margin-top:7px">'
+      +(r.ranked.length-n)+' more clear the gates — they are in the bands below, '
+      +'closest to entry first.</div>';
+  }
+  return h+'</div>';
+}
+
 function wlOppsHtml(){
   const all=(state.discoveries||[]);
   const watching=all.filter(d=>d.status==='watch');
@@ -11168,7 +11309,10 @@ function wlOppsHtml(){
     :(watching.some(d=>{const p=wlProx(d);return p&&p.stale;})
       ?'prices from the last import — press Check prices for live'
       :'prices not checked yet');
-  let html='<div style="margin-bottom:22px">'
+  // The ranked answer first, then the bands as the full picture behind it.
+  let html='';
+  try{ html+=atTodayHtml(5); }catch(e){ console.warn('[AT] today panel failed',e); }
+  html+='<div style="margin-bottom:22px">'
     +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:9px;padding-bottom:6px;border-bottom:1px solid var(--border)">'
       +'<span style="font-weight:700;font-size:13px;color:var(--blue)">🎯 Opportunities — Watching ('+watching.length+')</span>'
       +'<span style="font-size:11px;color:var(--fg3)">'+stamp+'</span>'

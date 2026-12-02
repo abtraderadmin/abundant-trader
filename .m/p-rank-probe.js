@@ -1,0 +1,23 @@
+const {w,S,$,T,as,done}=require('./pass.js');
+w.oreMergeDuplicates();
+const watching=S.discoveries.filter(d=>d.status==='watch');
+let haveTrend=0,gate={},haveRR=0,havePx=0,haveOpt=0,coherent=0;
+watching.forEach(d=>{
+  const t=w.wlTriage(d);
+  const plan=w.woPlan(d);
+  const g=w.woGate(plan);
+  gate[g.s]=(gate[g.s]||0)+1;
+  if(plan.trend&&plan.trend.trend)haveTrend++;
+  if(t.rr!=null)haveRR++;
+  if(t.prox)havePx++;
+  if(d.optionPlan&&d.optionPlan.strike>0)haveOpt++;
+  if(!['blocked','needs'].includes(t.band))coherent++;
+});
+console.log('watching: '+watching.length);
+console.log('  with a price          : '+havePx);
+console.log('  with an R:R           : '+haveRR);
+console.log('  with EMA trend data   : '+haveTrend);
+console.log('  with an option plan   : '+haveOpt);
+console.log('  passing the hard gates: '+coherent);
+console.log('  woGate verdicts       : '+JSON.stringify(gate));
+process.exit(0);
