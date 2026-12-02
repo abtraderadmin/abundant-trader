@@ -132,14 +132,23 @@ t('a traded or rejected idea is not in either list',()=>{
 });
 
 // ── the panel ───────────────────────────────────────────────────────
-t('the panel leads the watchlist and offers both instruments',()=>{
+t('the panel renders into its own pinned container, not into the band list',()=>{
+  // It used to be prepended to wlOppsHtml, which is written into a container
+  // inside the Decision History roll-up -- so the panel existed and could not
+  // be seen. It now has #wl-today, which the layout test keeps at the top.
   seed([idea({id:1,ticker:'LEAD',livePrice:100.5})]);
-  const out=w.wlOppsHtml();
-  assert.ok(out.indexOf('LOOK AT THESE FIRST')>=0,'the ranked panel must be present');
-  assert.ok(out.indexOf('LOOK AT THESE FIRST')<out.indexOf('Opportunities'),
-    'and must come before the bands');
-  assert.match(out,/Trade shares/);
-  assert.match(out,/oreAnalyzeDiscovery/);
+  w.showScreen('watchlist'); w.watchlistRender();
+  const el=w.document.getElementById('wl-today');
+  assert.ok(el,'#wl-today is missing');
+  assert.ok((el.textContent||'').indexOf('LOOK AT THESE FIRST')>=0,
+    'the ranked panel did not render into its container');
+  assert.strictEqual(el.closest('details'),null,'and must not be collapsible');
+  const out=w.atTodayHtml(5);
+  assert.ok(out.indexOf('Trade shares')>=0);
+  assert.ok(out.indexOf('oreAnalyzeDiscovery')>=0);
+  // the band list must no longer carry it
+  assert.ok(w.wlOppsHtml().indexOf('LOOK AT THESE FIRST')<0,
+    'the band list is prepending the panel again');
 });
 
 t('the panel says how many it is choosing from',()=>{

@@ -2003,6 +2003,10 @@ body::before{
 ===================================================== -->
 <section class="screen" id="screen-watchlist">
   <div class="subtabs navgroup" data-group="ore"></div>
+  <!-- Pinned, never collapsible, always first. The ranked answer was being
+       rendered inside the Decision History roll-up at the foot of a 30,000
+       character page, which is the same as not rendering it. -->
+  <div id="wl-today" style="margin-top:20px"></div>
   <div class="trade-form" id="ore-watchlist-wrap" style="margin-top:20px">
     <div class="form-hd" style="display:flex;align-items:center;gap:10px">
       <span class="form-title">Watchlist &amp; Opportunity Log</span>
@@ -2015,15 +2019,21 @@ body::before{
         title="Re-quote every ticker listed, so a held idea can tell you when it is near its entry">&#8635; Refresh prices</button>
     </div>
     <div style="border-bottom:1px solid var(--border);display:flex;gap:0;padding:0 0 0 0">
-      <button class="ftab active" data-wf="all" onclick="setWlFilter('all')">All</button>
-      <button class="ftab" data-wf="watch" onclick="setWlFilter('watch')">Watching</button>
+      <button class="ftab" data-wf="all" onclick="setWlFilter('all')">All</button>
+      <button class="ftab active" data-wf="watch" onclick="setWlFilter('watch')">Watching</button>
       <button class="ftab" data-wf="skipped" onclick="setWlFilter('skipped')">Skipped</button>
       <button class="ftab" data-wf="entered" onclick="setWlFilter('entered')">Traded</button>
       <button class="ftab" data-wf="rejected" onclick="setWlFilter('rejected')">Rejected</button>
     </div>
     <div id="ore-wl-body"></div>
   </div>
-  <div id="wo-host"></div>
+  <!-- 18,000 of the page's 30,000 characters. It is a working surface you go
+       to on purpose, not something to scroll past on the way to the list. -->
+  <details class="rollup" data-ru="wl-routes" ontoggle="atRollupToggle('wl-routes',this)">
+    <summary><span class="ru-caret">&#9656;</span><span>Option Routes</span>
+    <span class="ru-sub" id="wl-routes-sub">strike, chain pricing and contract choice</span></summary>
+    <div class="ru-body"><div id="wo-host"></div></div>
+  </details>
   <details class="rollup" data-ru="wl-decisions" ontoggle="atRollupToggle('wl-decisions',this)">
     <summary><span class="ru-caret">&#9656;</span><span>Decision History</span>
     <span class="ru-sub">what you passed on, and why</span></summary>
@@ -10275,7 +10285,11 @@ function oreSaveDiscovery(status,extra){
 
 // ── WATCHLIST RENDER ─────────────────────────────────────────
 
-let wlFilter='all';
+// Watching, not All. Landing on All meant arriving at a flat list of every
+// idea ever saved -- 38 rows, including the rejected and the already traded --
+// when the question on arrival is always about the ones still live. The other
+// tabs are one click away and are records; this one is the working list.
+let wlFilter='watch';
 // Independent of wlFilter on purpose: status is where an idea stands,
 // source is where it came from, and both are worth slicing by.
 let wlSource='all';
@@ -10555,6 +10569,15 @@ function renderDiscoveries(){
     const msg=all.length?'No '+wlFilter+' entries yet.':'No opportunities saved yet.<br>Analyze a ticker above and save it here.';
     body.innerHTML=`<div style="padding:24px 18px;text-align:center;color:var(--fg3);font-size:12px">${msg}</div>`;
     return;
+  }
+  // The Watching tab gets the readiness bands instead of a flat list. This is
+  // the tabbed list the user asked to keep -- Watching, Skipped, Traded,
+  // Rejected -- so the bands belong inside its first tab rather than in a
+  // second watchlist further down the page. The other tabs are records: a flat
+  // list is right for them.
+  if(wlFilter==='watch'&&wlSource==='all'){
+    try{ body.innerHTML=wlBandsHtml(list); return; }
+    catch(e){ console.warn('[AT] band view failed, falling back to the flat list',e); }
   }
   // 'entered' closes the loop. Without it a setup you had already traded stayed
   // on the watchlist and kept being offered by the options router, so the list
@@ -11302,17 +11325,39 @@ function atTodayHtml(limit){
   return h+'</div>';
 }
 
-function wlOppsHtml(){
+// The ranked panel's own render, into its pinned container. Kept apart from the
+// band list so neither can end up nested inside the other's roll-up again.
+function wlTodayRender(){
+  var el=document.getElementById('wl-today');
+  if(!el)return;
+  try{ el.innerHTML=atTodayHtml(5); }
+  catch(e){ console.warn('[AT] today panel failed',e); el.innerHTML=''; }
+}
+
+// The bands alone, for the Watching tab of the status list. Takes the rows so
+// the caller's own filtering decides what is banded.
+function wlBandsHtml(rows){
+  return wlOppsHtml(rows||null,true);
+}
+function wlOppsHtml(rowsIn,bandsOnly){
   const all=(state.discoveries||[]);
-  const watching=all.filter(d=>d.status==='watch');
+  const watching=rowsIn?rowsIn.filter(d=>d&&d.status==='watch')
+                       :all.filter(d=>d.status==='watch');
   const stamp=window._wlPricesAt?('quotes checked '+window._wlPricesAt)
     :(watching.some(d=>{const p=wlProx(d);return p&&p.stale;})
       ?'prices from the last import — press Check prices for live'
       :'prices not checked yet');
-  // The ranked answer first, then the bands as the full picture behind it.
-  let html='';
-  try{ html+=atTodayHtml(5); }catch(e){ console.warn('[AT] today panel failed',e); }
-  html+='<div style="margin-bottom:22px">'
+  // The ranked panel is no longer prepended here: it has a pinned container at
+  // the top of the screen (#wl-today). This renders the bands, which live
+  // inside the Watching tab of the status list.
+  // In bands-only mode the status tabs above already give the count and the
+  // wrapper already carries a price refresh, so repeating both is just height.
+  let html=bandsOnly
+    ? '<div style="padding-top:10px">'
+      +'<div style="font-size:11px;color:var(--fg3);margin-bottom:9px">'+stamp
+      +' \u00b7 <span onclick="wlRefreshPrices()" style="cursor:pointer;color:var(--blue);'
+      +'text-decoration:underline">check prices</span></div>'
+    : '<div style="margin-bottom:22px">'
     +'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:9px;padding-bottom:6px;border-bottom:1px solid var(--border)">'
       +'<span style="font-weight:700;font-size:13px;color:var(--blue)">🎯 Opportunities — Watching ('+watching.length+')</span>'
       +'<span style="font-size:11px;color:var(--fg3)">'+stamp+'</span>'
@@ -11423,14 +11468,14 @@ function wlOppsHtml(){
   });
   }
 
-  const traded=all.filter(d=>d.status==='entered');
+  const traded=bandsOnly?[]:all.filter(d=>d.status==='entered');
   if(traded.length){
     html+='<div style="font-size:11px;color:var(--fg3);margin:12px 0 5px">Traded ('+traded.length+') — manage these in the trade log</div>'
       +'<div style="display:flex;gap:6px;flex-wrap:wrap">'+traded.map(d=>
         '<span style="font-size:11px;color:var(--green);border:1px solid rgba(34,197,94,.35);border-radius:14px;padding:3px 10px">'
         +(d.ticker||'')+(d.enteredOn?(' · '+d.enteredOn):'')+'</span>').join('')+'</div>';
   }
-  const other=all.filter(d=>d.status!=='watch'&&d.status!=='entered');
+  const other=bandsOnly?[]:all.filter(d=>d.status!=='watch'&&d.status!=='entered');
   if(other.length){
     html+='<div style="font-size:11px;color:var(--fg3);margin:12px 0 5px">Skipped or rejected ('+other.length+') — click to put one back on watch</div>'
       +'<div style="display:flex;gap:6px;flex-wrap:wrap">'+other.map(d=>
@@ -11479,9 +11524,13 @@ function watchlistRender(){
       </div>`;
     }).join('')}</div>`;
   }
+  // The ranked panel and the band list render into their own containers now.
+  // This roll-up is the class-session decision record, which is what its
+  // heading has always said it was.
+  wlTodayRender();
+  try{if(typeof renderDiscoveries==='function')renderDiscoveries();}catch(e){}
   const hasAny=Object.values(groups).some(g=>g.length);
-  el.innerHTML=wlOppsHtml()
-    +(hasAny
+  el.innerHTML=(hasAny
       ?'<div style="font-weight:700;font-size:13px;color:var(--fg2);margin-bottom:10px;padding-bottom:6px;border-bottom:1px solid var(--border)">📚 From Class Sessions</div>'
         +renderGroup('🎯 Trading',groups.trade,'var(--green)')+renderGroup('⏳ Watching',groups.watch,'var(--gold)')+renderGroup('✕ Passed',groups.pass,'var(--fg3)')
       :'<div style="color:var(--fg3);padding:14px 0;font-size:12px">No class-session decisions yet — those appear here once you use Trade / Watch / Pass in Class Trade Analysis.</div>');
