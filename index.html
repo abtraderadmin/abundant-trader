@@ -1948,6 +1948,13 @@ body::before{
           <option value="trading_indicators">⚙ Trading Indicators / Option Professor</option>
           <option value="askslim">📈 AskSlim</option>
           <option value="motley_fool">🎭 Motley Fool</option>
+          <optgroup label="── Motley Fool scorecard exports (CSV) ──">
+            <option value="fool_sc_SA">🎭 Stock Advisor — scorecard</option>
+            <option value="fool_sc_RB">🎭 Rule Breakers — scorecard</option>
+            <option value="fool_sc_HG">🎭 Hidden Gems — scorecard</option>
+            <option value="fool_sc_DI">🎭 Dividend Investor — scorecard</option>
+            <option value="fool_sc_EV">🎭 Everlasting Stocks — scorecard</option>
+          </optgroup>
           <option value="wealthcharts">📉 WealthCharts</option>
           <option value="mbg">🔷 MBG</option>
           <option value="other">✎ Other / my own list</option>
@@ -2011,6 +2018,10 @@ body::before{
   <!-- A sell call on something you own is money on the table today, so it sits
        with the ranked panel rather than behind a roll-up. Renders nothing at
        all when there are no Fool calls. -->
+  <!-- Cross-service agreement across the five Fool scorecards. Above the New
+       Recs panel on purpose: this is the list that decides what gets bought,
+       and it was previously computable but nowhere on screen. -->
+  <div id="wl-fool-conv" style="margin-top:4px"></div>
   <div id="wl-fool" style="margin-top:4px"></div>
   <div class="trade-form" id="ore-watchlist-wrap" style="margin-top:20px">
     <div class="form-hd" style="display:flex;align-items:center;gap:10px">
@@ -10738,6 +10749,10 @@ function oreDiscoveryToStock(id){
 }
 
 function renderDiscoveries(){
+  // Before the guard below, not after it: that guard returns early whenever
+  // the list body is absent, which left this call unreachable and the board
+  // blank until something else happened to re-render it.
+  try{ renderFoolConviction(); }catch(e){ console.warn('[AT] fool conviction',e); }
   const body=document.getElementById('ore-wl-body');
   const cnt=document.getElementById('ore-wl-count');
   if(!body)return;
@@ -11561,6 +11576,11 @@ function wlTodayRender(){
     try{ f.innerHTML=atFoolHtml(); }
     catch(e){ console.warn('[AT] fool panel failed',e); f.innerHTML=''; }
   }
+  // Not nested in the block above: the conviction board has its own container
+  // and must not depend on the New Recs panel having one. It also renders from
+  // renderDiscoveries, because the watchlist has two render entry points and
+  // hooking only this one left the board blank until a chip was clicked.
+  try{ renderFoolConviction(); }catch(e){ console.warn('[AT] fool conviction',e); }
 }
 
 // The bands alone, for the Watching tab of the status list. Takes the rows so
@@ -11825,6 +11845,17 @@ const AT_SOURCES={
   spy_system   :{label:'SPY system',    ruleset:'spy'},
   class_analysis:{label:'Class trade analysis', ruleset:'stock'},
   motley_fool  :{label:'Motley Fool',   ruleset:'fool'},
+  // The five service scorecards. Each is its own picker entry so the service
+  // is known at import time -- that is the whole basis of the cross-service
+  // count -- but they are Fool calls with no levels, so they share the 'fool'
+  // ruleset. Registering them matters: an unregistered source falls through to
+  // the stock rules, where a thesis with no entry or stop fails on a missing
+  // R:R and cannot be sized, which is not a verdict on the thesis.
+  fool_sc_SA   :{label:'Stock Advisor \u2014 scorecard',      ruleset:'fool'},
+  fool_sc_RB   :{label:'Rule Breakers \u2014 scorecard',      ruleset:'fool'},
+  fool_sc_HG   :{label:'Hidden Gems \u2014 scorecard',        ruleset:'fool'},
+  fool_sc_DI   :{label:'Dividend Investor \u2014 scorecard',  ruleset:'fool'},
+  fool_sc_EV   :{label:'Everlasting Stocks \u2014 scorecard', ruleset:'fool'},
   // Selectable in the importer but unregistered until now, so every idea from
   // them fell through to the stock ruleset. For the two options services that
   // is the wrong book of rules on an options trade.
@@ -12399,6 +12430,16 @@ async function oreLoadFile(input){
     const nm=(f.name||'').toLowerCase();
     const isPdf=nm.endsWith('.pdf')||f.type==='application/pdf';
     const text=isPdf?await orePdfText(f):await f.text();
+    // Filing a scorecard under the wrong service corrupts every overlap count
+    // and looks like real data, so the file name picks the service when it
+    // names one unambiguously. A name that matches none leaves the picker be.
+    const svcHit=(typeof atFoolSvcFromFilename==='function')?atFoolSvcFromFilename(f.name):'';
+    if(svcHit){
+      const sel=document.getElementById('imp-service');
+      if(sel&&/Symbol/i.test(text.slice(0,400))){
+        sel.value='fool_sc_'+svcHit;
+      }
+    }
     if(!text.trim())throw new Error('EMPTY');
     const ta=oreImportTextarea();
     if(!ta)throw new Error('No paste box found on this screen.');
@@ -12630,6 +12671,381 @@ function atFoolHtml(){
       }).join('')+'</div>';
   }
   return h;
+}
+
+// ── FOOL SERVICE SCORECARDS ──────────────────────────────────────────────
+// Each service publishes a scorecard with a CSV export -- the full standing
+// list, not just this month's calls -- so this is the way in for all five
+// subscriptions at once. One file per service, and the service is what makes
+// the whole thing worth importing: the signal is not any one scorecard, it is
+// the SAME name appearing on two or three of them.
+//
+// Fool's own "Times Rec'd" column is NOT that signal. It is a single global
+// number carried on every row of every service: SHOP reads 20 on the Hidden
+// Gems scorecard and 20 on Rule Breakers, because it counts Fool-wide
+// recommendations and tells you nothing about which services hold it. The two
+// counts that matter are computed here from the rows themselves:
+//
+//   foolSvcRecs  {HG:3, RB:2}  how many times each service has re-called it
+//   services     [HG,RB]       which services hold it at all
+//
+// A symbol takes one row per service with a Rec Date, which is how a name
+// re-recommended nine times in one service is separated from a name held by
+// four different services. Both are conviction; they are not the same kind.
+const FOOL_SCORECARDS={
+  SA:{label:'Stock Advisor',   file:/stock[_\s-]*advisor/i},
+  RB:{label:'Rule Breakers',   file:/rule[_\s-]*breakers/i},
+  HG:{label:'Hidden Gems',     file:/hidden[_\s-]*gems/i},
+  DI:{label:'Dividend Investor',file:/dividend[_\s-]*investor/i},
+  EV:{label:'Everlasting Stocks',file:/everlasting|epic/i}
+};
+// Which scorecard a dropped file belongs to, read off its name. Getting this
+// wrong silently files a whole service under another one and corrupts every
+// overlap count, so an unrecognised name picks nothing rather than guessing.
+function atFoolSvcFromFilename(name){
+  const n=String(name||'');
+  const hit=Object.keys(FOOL_SCORECARDS).filter(function(c){
+    return FOOL_SCORECARDS[c].file.test(n);
+  });
+  return hit.length===1?hit[0]:'';
+}
+
+function oreParseFoolScorecard(text,svcCode){
+  if(!text)return[];
+  const svc=svcCode&&FOOL_SCORECARDS[svcCode]?svcCode:'';
+  if(!svc)return[];
+  const lines=String(text).replace(/^﻿/,'').replace(/\r/g,'').split('\n')
+    .filter(function(l){return l.trim()!=='';});
+  if(lines.length<2)return[];
+  const head=oreCsvSplit(lines[0]).map(function(h){return h.replace(/^"|"$/g,'').trim();});
+  const col=function(){
+    for(let a=0;a<arguments.length;a++){
+      const want=String(arguments[a]).toLowerCase();
+      for(let i=0;i<head.length;i++){ if(head[i].toLowerCase()===want)return i; }
+    }
+    return -1;
+  };
+  const iSym=col('Symbol'), iAct=col('Action'), iDate=col('Rec Date');
+  // Not a scorecard export. Say nothing and let another parser have it.
+  if(iSym<0||iAct<0)return[];
+  const i5Y=col('Fool 5Y'), iTR=col("Times Rec'd",'Times Recd'),
+        iSec=col('Sector'), iPx=col('price','Price'),
+        iCma=col('cmaTagLabel','Risk'), iRet=col('totalReturns','Return'),
+        iTeam=col('Team');
+  const num=function(v){ const n=parseFloat(String(v==null?'':v).replace(/[$,%\s]/g,'')); return isFinite(n)?n:null; };
+  const by={};
+  for(let r=1;r<lines.length;r++){
+    const c=oreCsvSplit(lines[r]).map(function(x){return x.replace(/^"|"$/g,'').trim();});
+    if(c.length<2)continue;
+    // One cell can hold two tickers for a dual-class or renamed name --
+    // "ZG, Z", "GOOGL, GOOG" -- and each is its own position to hold.
+    const syms=String(c[iSym]||'').split(',').map(function(x){return x.trim().toUpperCase();})
+      .filter(function(x){return /^[A-Z][A-Z.\-]{0,5}$/.test(x);});
+    if(!syms.length)continue;
+    const act=String(c[iAct]||'').trim().toUpperCase();
+    const date=String(c[iDate]!=null?c[iDate]:'').slice(0,10);
+    syms.forEach(function(sym){
+      const o=by[sym]||(by[sym]={sym:sym,n:0,latest:'',action:'',f5:null,tr:null,
+        sector:'',px:null,cma:'',ret:null,team:''});
+      o.n++;
+      // The newest row is the one that says what the service thinks NOW. An
+      // older BUY must not overwrite a current Reduce.
+      if(!o.latest||(date&&date>o.latest)){
+        o.latest=date||o.latest;
+        if(act)o.action=act;
+        if(iCma>=0&&c[iCma]&&c[iCma]!=='-')o.cma=c[iCma];
+        if(iPx>=0)o.px=num(c[iPx]);
+        if(iRet>=0)o.ret=num(c[iRet]);
+      }
+      if(!o.action&&act)o.action=act;
+      if(o.f5==null&&i5Y>=0)o.f5=num(c[i5Y]);
+      if(o.tr==null&&iTR>=0)o.tr=num(c[iTR]);
+      if(!o.sector&&iSec>=0&&c[iSec])o.sector=String(c[iSec]).split(',')[0].trim();
+      if(!o.team&&iTeam>=0&&c[iTeam]&&c[iTeam]!=='-')o.team=c[iTeam];
+    });
+  }
+  const label=FOOL_SCORECARDS[svc].label;
+  return Object.keys(by).map(function(sym){
+    const o=by[sym];
+    const action=o.action||'BUY';
+    const recs={}; recs[svc]=o.n;
+    return {
+      ticker:sym, direction:(action==='SELL'?'SHORT':'LONG'),
+      source:'motley_fool', ruleset:'fool', action:action,
+      services:[svc], foolSvcRecs:recs,
+      fool5y:o.f5, timesRecd:o.tr, sector:o.sector, riskType:o.cma,
+      alertDate:o.latest, returnSinceRec:(o.ret!=null?(o.ret>0?'+':'')+fmt(o.ret,1)+'%':''),
+      foolTeam:o.team, livePrice:null,
+      pattern:(o.cma?o.cma+' risk':''), special:'',
+      entry:null, stop:null, target1:null, target2:null,
+      target2Momentum:false, indicators:'', earnings:'', entryText:'',
+      headerNote:label+' · '+action+(o.n>1?(' · re-called '+o.n+'×'):'')
+        +(o.f5!=null?(' · 5Y '+o.f5):''),
+      status:'queued', isDuplicate:false, existingDiscovery:null, addAnyway:false,
+      queueId: Date.now()+'_'+sym+'_'+Math.random().toString(36).slice(2,6),
+      importedAt: new Date().toISOString().slice(0,10),
+      _symbolsOnly:true, _foolScorecard:true, _foolSvc:svc
+    };
+  });
+}
+
+// ── COMMITTING A SCORECARD ───────────────────────────────────────────────
+// A scorecard is 60 to 270 rows of long-term theses with no entry, no stop and
+// no target -- nothing for the analyzer to read. Sending them through the
+// one-at-a-time analyze queue would mean 335 passes to learn nothing, so they
+// go straight onto the watchlist as theses and the per-service counts merge
+// into whatever is already there.
+//
+// Merging is the whole point and it has to be additive: importing Rule
+// Breakers after Hidden Gems must leave a shared name holding BOTH services.
+// Replacing the record, which is what every other import path does, would
+// erase the overlap this exists to find.
+function atFoolMergeInto(prior,item){
+  const svcs=(prior.services||[]).slice();
+  (item.services||[]).forEach(function(c){ if(svcs.indexOf(c)<0)svcs.push(c); });
+  const recs={};
+  const pr=prior.foolSvcRecs||{}, ir=item.foolSvcRecs||{};
+  Object.keys(pr).forEach(function(k){ recs[k]=pr[k]; });
+  // The same service re-imported is a refresh of that service's count, not a
+  // doubling of it.
+  Object.keys(ir).forEach(function(k){ recs[k]=ir[k]; });
+  // Any service we know holds it but have no row count for counts as one.
+  svcs.forEach(function(c){ if(!(recs[c]>0))recs[c]=1; });
+  return {services:svcs, foolSvcRecs:recs};
+}
+function atFoolScorecardCommit(items){
+  if(!Array.isArray(state.discoveries))state.discoveries=[];
+  let added=0, merged=0;
+  (items||[]).forEach(function(item){
+    const sym=String(item.ticker||'').toUpperCase(); if(!sym)return;
+    // Match on the symbol alone, not symbol+direction: a Reduce call on a name
+    // another service still rates a Buy is the same holding, and splitting it
+    // into a LONG row and a SHORT row would double-count the overlap.
+    let prior=null,at=-1;
+    for(let i=0;i<state.discoveries.length;i++){
+      const d=state.discoveries[i];
+      if(!d||d.deleted)continue;
+      if(String(d.ticker||'').toUpperCase()!==sym)continue;
+      if(String(d.source||'').indexOf('fool')<0)continue;
+      prior=d; at=i; break;
+    }
+    const m=prior?atFoolMergeInto(prior,item):{services:(item.services||[]),
+      foolSvcRecs:(item.foolSvcRecs||{})};
+    const rec={
+      id:(prior&&prior.id!=null)?prior.id:(Date.now()+Math.floor(Math.random()*1000)),
+      ticker:sym,
+      price:(prior&&prior.price!=null)?prior.price:null,
+      analysisDate:new Date().toISOString().slice(0,10),
+      condition:'', setup:item.pattern||'',
+      support:null, resistance:null,
+      // A rejected thesis stays rejected: a scorecard refresh must not quietly
+      // put something back on the list that was looked at and passed on.
+      routeDecision:(prior&&prior.status==='reject')?'reject':'watch',
+      status:(prior&&prior.status==='reject')?'reject':'watch',
+      source:'motley_fool', ruleset:'fool', direction:item.direction,
+      entry:null, stop:null, target:null, shares:null, rr:null, totalRisk:null,
+      action:item.action, services:m.services, foolSvcRecs:m.foolSvcRecs,
+      fool5y:(item.fool5y!=null?item.fool5y:(prior?prior.fool5y:null)),
+      timesRecd:(item.timesRecd!=null?item.timesRecd:(prior?prior.timesRecd:null)),
+      sector:item.sector||(prior?prior.sector:'')||'',
+      riskType:item.riskType||'', alertDate:item.alertDate||'',
+      returnSinceRec:item.returnSinceRec||'', foolTeam:item.foolTeam||'',
+      livePrice:(prior&&prior.livePrice!=null)?prior.livePrice:null,
+      note:item.headerNote||''
+    };
+    if(prior&&prior.firstSeen)rec.firstSeen=prior.firstSeen;
+    else if(prior&&prior.analysisDate)rec.firstSeen=prior.analysisDate;
+    else rec.firstSeen=rec.analysisDate;
+    if(at>=0){ state.discoveries.splice(at,1); merged++; } else { added++; }
+    state.discoveries.unshift(rec);
+  });
+  saveState();
+  return {added:added, merged:merged, total:added+merged};
+}
+
+// ── CONVICTION: WHAT TO LOOK AT FIRST ────────────────────────────────────
+// Five scorecards come to 335 names and there is no world in which all of them
+// get bought, so the list is worthless until it is ordered by agreement. Three
+// tiers, strongest first:
+//
+//   1  held by 2+ services        -- independent teams arriving at the same name
+//   2  one service, re-called 2+  -- one team keeping conviction over time
+//   3  a single call              -- everything else, collapsed
+//
+// Tier 1 beats tier 2 deliberately: four Fool teams landing on SHOP is a
+// different fact from one team repeating itself, even nine times.
+function atFoolConviction(svcFilter){
+  const out={t1:[],t2:[],t3:[],svcCounts:{},total:0};
+  (state.discoveries||[]).forEach(function(d){
+    if(!d||d.deleted)return;
+    if(String(d.source||'').indexOf('fool')<0)return;
+    const svcs=(d.services||[]).slice();
+    const recs=d.foolSvcRecs||{};
+    svcs.forEach(function(c){ out.svcCounts[c]=(out.svcCounts[c]||0)+1; });
+    if(svcFilter&&svcs.indexOf(svcFilter)<0)return;
+    let repMax=0, repTotal=0;
+    svcs.forEach(function(c){
+      const n=recs[c]>0?recs[c]:1;
+      repTotal+=n; if(n>repMax)repMax=n;
+    });
+    if(!svcs.length){ repMax=1; repTotal=1; }
+    const row={d:d, symbol:String(d.ticker||'').toUpperCase(),
+      svcs:svcs, svcCount:svcs.length, repMax:repMax, repTotal:repTotal,
+      fool5y:(d.fool5y!=null?d.fool5y:null), action:String(d.action||'BUY').toUpperCase(),
+      sector:d.sector||'', rejected:(d.status==='reject')};
+    out.total++;
+    if(row.svcCount>=2)out.t1.push(row);
+    else if(row.repMax>=2)out.t2.push(row);
+    else out.t3.push(row);
+  });
+  const f5=function(r){return r.fool5y!=null?r.fool5y:-1;};
+  out.t1.sort(function(a,b){
+    return (b.svcCount-a.svcCount)||(b.repTotal-a.repTotal)||(f5(b)-f5(a))
+      ||a.symbol.localeCompare(b.symbol);
+  });
+  out.t2.sort(function(a,b){
+    return (b.repMax-a.repMax)||(f5(b)-f5(a))||a.symbol.localeCompare(b.symbol);
+  });
+  out.t3.sort(function(a,b){ return (f5(b)-f5(a))||a.symbol.localeCompare(b.symbol); });
+  return out;
+}
+
+// Which symbols are already held, so a conviction row says "you own this"
+// rather than presenting it as something to go and buy.
+function atFoolHeldMap(){
+  const held={};
+  const H=state.stockHoldings||{};
+  Object.keys(H).forEach(function(acct){
+    const a=H[acct]; if(!a||!Array.isArray(a.positions))return;
+    a.positions.forEach(function(p){
+      const sym=String(p.symbol||'').toUpperCase(); if(!sym)return;
+      (held[sym]=held[sym]||[]).push((a.acctName||acct));
+    });
+  });
+  return held;
+}
+
+let foolSvcFilter='';
+function atFoolSetSvc(c){
+  foolSvcFilter=(foolSvcFilter===c)?'':c;
+  try{ renderFoolConviction(); }catch(e){ console.warn('[AT] fool board',e); }
+}
+function atFoolConvictionHtml(){
+  const C=atFoolConviction(foolSvcFilter);
+  const all=atFoolConviction('');
+  if(!all.total)return '';
+  const held=atFoolHeldMap();
+  const chip=function(code){
+    const n=all.svcCounts[code]||0; if(!n)return '';
+    const on=(foolSvcFilter===code);
+    return '<button onclick="atFoolSetSvc(\''+code+'\')" style="font-size:10px;font-weight:700;'
+      +'border-radius:12px;padding:3px 10px;cursor:pointer;'
+      +(on?'background:var(--gold);color:#080E1C;border:1px solid var(--gold)'
+          :'background:var(--s2);color:var(--fg2);border:1px solid var(--border2)')+'">'
+      +(FOOL_SCORECARDS[code]?FOOL_SCORECARDS[code].label:code)+' '+n+'</button>';
+  };
+  const svcTag=function(r){
+    return r.svcs.map(function(c){
+      return (FOOL_SCORECARDS[c]?FOOL_SCORECARDS[c].label:(FOOL_SERVICES[c]||c));
+    }).join(' + ');
+  };
+  const row=function(r,showSvc){
+    const h=held[r.symbol]||[];
+    const sell=(r.action==='SELL'||r.action==='REDUCE');
+    const reps=r.svcs.filter(function(c){
+      const n=(r.d.foolSvcRecs||{})[c]; return n>1;
+    }).map(function(c){
+      const n=(r.d.foolSvcRecs||{})[c];
+      return (FOOL_SCORECARDS[c]?FOOL_SCORECARDS[c].label:c)+' ×'+n;
+    }).join(', ');
+    return '<div style="padding:7px 0;border-top:1px solid var(--border);font-size:11px;'
+      +'display:flex;gap:10px;flex-wrap:wrap;align-items:center'
+      +(r.rejected?';opacity:.45':'')+'">'
+      +'<span style="font-weight:800;font-size:13px;min-width:58px;color:'
+        +(sell?'var(--red)':'var(--fg)')+'">'+r.symbol+'</span>'
+      +(showSvc?('<span style="font-weight:700;color:var(--gold);min-width:52px;'
+        +'font-family:var(--mono)">'+r.svcCount+' svc</span>'):
+        ('<span style="font-weight:700;color:var(--gold);min-width:52px;'
+        +'font-family:var(--mono)">×'+r.repMax+'</span>'))
+      +'<span style="color:var(--fg2);flex:1 1 190px">'+svcTag(r)+'</span>'
+      +'<span style="font-family:var(--mono);color:var(--fg3);min-width:56px">'
+        +(r.fool5y!=null?('5Y '+r.fool5y):'—')+'</span>'
+      +'<span style="color:var(--fg3);flex:0 1 150px">'+(r.sector||'')+'</span>'
+      +(sell?'<span style="color:var(--red);font-weight:700">'+r.action+'</span>':'')
+      +(h.length?('<span style="color:var(--green);font-weight:700">● held · '
+        +h.join(', ')+'</span>'):'')
+      +(r.rejected?'<span style="color:var(--fg3)">passed</span>':'')
+      +(reps&&showSvc?('<span style="flex:1 1 100%;color:var(--fg3)">re-called: '+reps+'</span>'):'')
+    +'</div>';
+  };
+  // A tier shows its strongest few and hides the tail. Both tiers open at full
+  // length came to 181 rows, which is the wall of scroll this board exists to
+  // replace -- the whole point is that the top of the list is readable without
+  // scrolling to find it.
+  const rows=function(list,showSvc,cap){
+    const head=list.slice(0,cap).map(function(r){return row(r,showSvc);}).join('');
+    if(list.length<=cap)return head;
+    return head+'<details style="margin-top:4px"><summary style="font-size:10px;'
+      +'color:var(--fg3);cursor:pointer;padding:5px 0">'+(list.length-cap)
+      +' more in this tier</summary>'
+      +list.slice(cap).map(function(r){return row(r,showSvc);}).join('')+'</details>';
+  };
+  let h='<div style="border:1px solid var(--gold);border-radius:10px;background:var(--s2);'
+    +'padding:12px 14px;margin-bottom:14px">'
+    +'<div style="font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--gold);'
+    +'margin-bottom:3px">MOTLEY FOOL — WHERE THE SERVICES AGREE</div>'
+    +'<div style="font-size:11px;color:var(--fg3);margin-bottom:9px;line-height:1.6">'
+    +all.total+' names across your five scorecards. Fool’s own “Times Rec’d” is a '
+    +'single Fool-wide number repeated on every service’s row, so these two counts are '
+    +'built from the rows instead: how many of <em>your</em> services hold a name, and how '
+    +'many times each one has re-called it.</div>'
+    +'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:4px">'
+    +'<button onclick="atFoolSetSvc(\'\')" style="font-size:10px;font-weight:700;'
+    +'border-radius:12px;padding:3px 10px;cursor:pointer;'
+    +(foolSvcFilter?'background:var(--s2);color:var(--fg2);border:1px solid var(--border2)'
+      :'background:var(--gold);color:#080E1C;border:1px solid var(--gold)')+'">All '+all.total+'</button>'
+    +Object.keys(FOOL_SCORECARDS).map(chip).join('')
+    +'</div>';
+  if(foolSvcFilter){
+    h+='<div style="font-size:11px;color:var(--gold);margin:7px 0 0">Showing only names '
+      +(FOOL_SCORECARDS[foolSvcFilter]?FOOL_SCORECARDS[foolSvcFilter].label:foolSvcFilter)
+      +' holds — the service counts below are still across all five.</div>';
+  }
+  h+='<div style="margin-top:10px"><div style="font-size:11px;font-weight:700;color:var(--fg);'
+    +'margin-bottom:2px">① ON TWO OR MORE SERVICES — LOOK HERE FIRST ('+C.t1.length+')</div>'
+    +'<div style="font-size:10px;color:var(--fg3);margin-bottom:2px">'
+    +'Separate Fool teams arriving at the same name independently.</div>'
+    +(C.t1.length?rows(C.t1,true,12)
+      :'<div style="font-size:11px;color:var(--fg3);padding:7px 0">None.</div>')
+    +'</div>';
+  h+='<div style="margin-top:14px"><div style="font-size:11px;font-weight:700;color:var(--fg);'
+    +'margin-bottom:2px">② ONE SERVICE, RE-CALLED TWICE OR MORE ('+C.t2.length+')</div>'
+    +'<div style="font-size:10px;color:var(--fg3);margin-bottom:2px">'
+    +'One team holding conviction over time rather than several agreeing.</div>'
+    +(C.t2.length?rows(C.t2,false,8)
+      :'<div style="font-size:11px;color:var(--fg3);padding:7px 0">None.</div>')
+    +'</div>';
+  if(C.t3.length){
+    h+='<details style="margin-top:14px"><summary style="font-size:11px;font-weight:700;'
+      +'color:var(--fg3);cursor:pointer">③ Called once, by one service ('+C.t3.length
+      +') — lowest priority</summary>'
+      +'<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px">'
+      +C.t3.map(function(r){
+        const hh=held[r.symbol]||[];
+        return '<span title="'+svcTag(r)+(r.fool5y!=null?(' · 5Y '+r.fool5y):'')
+          +(r.sector?(' · '+r.sector):'')+'" style="font-size:10px;'
+          +'border:1px solid var(--border);border-radius:12px;padding:2px 9px;color:'
+          +(hh.length?'var(--green)':'var(--fg3)')+'">'+r.symbol
+          +(r.fool5y!=null?(' '+r.fool5y):'')+'</span>';
+      }).join('')+'</div></details>';
+  }
+  h+='</div>';
+  return h;
+}
+function renderFoolConviction(){
+  const el=document.getElementById('wl-fool-conv'); if(!el)return;
+  try{ el.innerHTML=atFoolConvictionHtml(); }
+  catch(e){ console.warn('[AT] fool conviction failed',e); el.innerHTML=''; }
 }
 
 // ── FOOL "NEW RECS" TABLE ────────────────────────────────────────────────
@@ -12970,6 +13386,31 @@ function oreParseAlerts(){
     // These lines are about ideas already being carried, so they are applied
     // to the watchlist rather than thrown away with the rest of the note.
     try{ oreApplySetupUpdates(state.oreLastUpdates); }catch(e){}
+  }
+  // A Fool service scorecard. These skip the analyze queue entirely: a
+  // scorecard is 60-270 long-term theses with no entry, stop or target, so
+  // there is nothing for the analyzer to read and the value is in the
+  // cross-service counts, which only exist once they are all filed.
+  if(!parsed.length&&/^fool_sc_/.test(service)){
+    const code=service.replace('fool_sc_','');
+    parsed=oreParseFoolScorecard(rawText,code);
+    if(parsed.length){
+      const r=atFoolScorecardCommit(parsed);
+      const lbl=FOOL_SCORECARDS[code]?FOOL_SCORECARDS[code].label:code;
+      const C=atFoolConviction('');
+      statusEl.textContent='\u2713 '+lbl+': '+r.total+' names \u2014 '+r.added
+        +' new, '+r.merged+' merged. Now on 2+ services: '+C.t1.length+'.';
+      if(queueWrap)queueWrap.hidden=true;
+      try{ renderFoolConviction(); }catch(e){}
+      try{ if(typeof renderDiscoveries==='function')renderDiscoveries(); }catch(e){}
+      toast(lbl+' scorecard: '+r.total+' names filed \u00b7 '+C.t1.length
+        +' now held by two or more services','ok',9000);
+      return;
+    }
+    statusEl.textContent='\u26a0 That does not look like a '
+      +(FOOL_SCORECARDS[code]?FOOL_SCORECARDS[code].label:code)
+      +' scorecard export \u2014 it needs the Symbol and Action columns.';
+    return;
   }
   // A spreadsheet export with a Symbol column is better than symbol-scraping:
   // it can carry entry, stop and targets straight across.
