@@ -7,10 +7,15 @@ vc.on('error',(...a)=>errs.push('console.error: '+a.join(' ').slice(0,160)));
 const dom=new JSDOM(html,{runScripts:'dangerously',pretendToBeVisual:true,url:'https://localhost/',virtualConsole:vc});
 const w=dom.window,d=w.document;
 w.addEventListener('error',e=>errs.push('onerror: '+(e.message||e.error)));
+// Account names come from the local fixture in /tmp/at, which is never
+// committed. This repo is public and these scripts must carry no account
+// name, id or balance of their own.
+const _st=JSON.parse(fs.readFileSync('/tmp/at/settings.json','utf8'));
+const cashAcct=((_st.cashAccounts||[]).filter(Boolean)[0])||'Cash';
 w.localStorage.setItem('at_v2',JSON.stringify({
   settings:JSON.parse(fs.readFileSync('/tmp/at/settings.json','utf8')),
   trades:JSON.parse(fs.readFileSync('/tmp/at/trades.json','utf8')),
-  stockHoldings:{'Yaz-3036':{acctName:'Yaz-3036',accountType:'cash',cash:15551.89,ts:'Nov 6 2026 06:58 PM ET',
+  stockHoldings:{[cashAcct]:{acctName:cashAcct,accountType:'cash',cash:1000,ts:'Nov 6 2026 06:58 PM ET',
     positions:[{symbol:'AAA',qty:10,price:100,value:1000,totalCost:800,totalGain:200,totalGainPct:25,daysGain:1,changePct:.5}],
     summary:{netValue:1000}}}}));
 w.loadState(); w.renderAll();

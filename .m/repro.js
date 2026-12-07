@@ -26,13 +26,13 @@ setTimeout(()=>{
   console.log('  one record:',
     w.eval('(function(){var v=Object.values(state.transactionHistory||{})[0];return v?JSON.stringify({dateRange:v.dateRange,totalNet:v.totalNet,days:(v.days||[]).length}):"none";})()'));
   console.log('\n  atAcctClosed() says:');
-  ['BVFE1E00IWNI','BVFE1E00IWNJ','BVFE1E00IWNK','Apex-4687-102','Apex-4687-107',
-   'Apex-4687-108','APEX-4687-105','APEX-4687-106','PA-APEX-4687-12','PA-APEX-4687-13']
+  ['BVFE1E00IWNI','BVFE1E00IWNJ','BVFE1E00IWNK','Apex-9900-102','Apex-9900-107',
+   'Apex-9900-108','APEX-9900-105','APEX-9900-106','PA-APEX-9900-12','PA-APEX-9900-13']
    .forEach(n=>console.log('    %s  status=%s  closed=%s',n.padEnd(18),
      w.eval('atAcctStatus('+JSON.stringify(n)+')').padEnd(8),
      w.eval('atAcctClosed('+JSON.stringify(n)+')')));
   console.log('\n  acctNature of a PA trade:',
-    w.eval('acctNature({account:"PA-APEX-4687-13",module:"futures"})'));
+    w.eval('acctNature({account:"PA-APEX-9900-13",module:"futures"})'));
   console.log('');
   for(const scr of ['futures','spy','stock','perf']){
     try{ w.showScreen(scr); }catch(e){ errs.push('showScreen('+scr+') THREW: '+e.message); }

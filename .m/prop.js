@@ -27,12 +27,19 @@ function read(trades,holdings){
     .textContent.replace(/\D/g,''),10);
   w.close(); return o;
 }
-const hold=sym=>({'Yaz-3036':{acctName:'Yaz-3036',accountType:'cash',cash:0,ts:'Nov 6 2026 06:58 PM ET',
+// Account names come from the local fixture in /tmp/at, which is never
+// committed. This repo is public and these scripts must carry no account
+// name, id or balance of their own.
+const _st=JSON.parse(require('fs').readFileSync('/tmp/at/settings.json','utf8'));
+const cashAcct=((_st.cashAccounts||[]).filter(Boolean)[0])||'Cash';
+const evalAcct=((_st.evalAccounts||[]).filter(Boolean)[0])
+              ||((_st.paAccounts||[]).filter(Boolean)[0])||'Eval';
+const hold=sym=>({[cashAcct]:{acctName:cashAcct,accountType:'cash',cash:0,ts:'Nov 6 2026 06:58 PM ET',
   positions:[{symbol:sym,qty:10,price:100,value:1000,totalCost:800,totalGain:200,totalGainPct:25,daysGain:1,changePct:.5}],
   summary:{netValue:1000}}});
 const A=read(base,hold('AAA'));
 // One live eval trade, +500. One cash stock trade, -200. One extra position.
-const liveEval='APEX-4687-105', cash='Yaz-3036';
+const liveEval=evalAcct, cash=cashAcct;
 const B=read(base.concat([
   {id:'new1',account:liveEval,module:'futures',date:'2026-11-30',netPL:500,symbol:'MES',status:'closed'},
   {id:'new2',account:cash,module:'stock',date:'2026-11-30',netPL:-200,symbol:'ZZZ',status:'closed'}]),hold('AAA'));

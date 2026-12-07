@@ -15,7 +15,12 @@ function run(trades,label){
   console.log(label.padEnd(26)+' spy chips: '+m.join(' ')+'   stock stats: '+stat);
   w.close();
 }
-const yazSpy=all.filter(t=>t.module==='spy_day'&&t.account==='Yaz-3036');
+// Account names come from the local fixture in /tmp/at, which is never
+// committed. This repo is public and these scripts must carry no account
+// name, id or balance of their own.
+const _st=JSON.parse(require('fs').readFileSync('/tmp/at/settings.json','utf8'));
+const cashAcct=((_st.cashAccounts||[]).filter(Boolean)[0])||'Cash';
+const yazSpy=all.filter(t=>t.module==='spy_day'&&t.account===cashAcct);
 const drop=yazSpy.sort((a,b)=>Math.abs(b.netPL)-Math.abs(a.netPL))[0];
 console.log('dropping one Yaz SPY trade worth '+drop.netPL.toFixed(2)+' ('+drop.date+')\n');
 run(all,'as imported');
