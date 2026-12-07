@@ -1898,7 +1898,8 @@ body::before{
         <span class="form-title">Stock Trade Scenario</span>
         <span class="mod-badge mod-stock">Auto-Calculated</span>
       </div>
-      <div class="calc-grid" id="ore-stock-calc"></div>
+      <div id="ore-level-src"></div>
+            <div class="calc-grid" id="ore-stock-calc"></div>
       <div class="scale-grid" id="ore-stock-scale" style="padding:0 18px 4px"></div>
       <div id="ore-stock-readiness"></div>
       <div class="form-actions">
@@ -9964,6 +9965,161 @@ function oreRenderSetups(o,support,resistance,maxLoss){
 }
 
 // ─ Build stock scenario from inputs
+// ── DERIVING LEVELS FROM THE CHART ───────────────────────────────────────
+// 13_Opportunity_Review_Engine.md says the engine proposes and the trader
+// reviews -- "one analysis generates multiple trade scenarios; the trader
+// reviews and selects, they do not calculate". The app only half did that: it
+// pulls EMAs, ATR, fibs and swings, then waits for a support level to be typed
+// in before it will produce a stop, and a resistance before a target. So an
+// idea that was not imported from Acorn sat with no levels at all and could
+// not be sized, graded or ranked.
+//
+// The rules applied here are the ones already written down:
+//   14_Stock_Entry_Setup_and_RR_Gate_Spec.md §5 rule 4 -- a stop must sit under
+//     a STRUCTURAL level (swing low, moving average, channel base, prior day
+//     low), never a round number or a flat percentage, and the level it sits
+//     under is recorded so the ratio can be audited later.
+//   rule 5 -- a target must be structural too: resistance, prior high, measured
+//     move, or a fib extension when price is at highs.
+//   rule 6 -- risk between roughly 1% and 10% of entry. Tighter is a noise
+//     stop; wider collapses the size.
+//   13 -- at or near the high there is no overhead resistance to measure from,
+//     so the fib extension is the target source.
+//
+// Every number comes back with the name of the level it came from. A stop with
+// no reason is the thing rule 4 exists to prevent.
+function atDeriveLevels(o,dir){
+  if(!o)return null;
+  const entry=parseFloat(o.price);
+  if(!(entry>0))return null;
+  const long=String(dir||'LONG').toUpperCase()!=='SHORT';
+  const atr=parseFloat(o.atr14)||0;
+  const f=o.fibs||{};
+  const warn=[];
+
+  // Everything the chart read gives us that price has actually respected.
+  const cand=[];
+  const add=(v,name)=>{ const n=parseFloat(v); if(isFinite(n)&&n>0)cand.push({v:n,name:name}); };
+  add(o.support,'support you marked');
+  add(o.resistance,'resistance you marked');
+  add(o.e20,'20 EMA');  add(o.e50,'50 EMA');  add(o.e200,'200 EMA');
+  add(o.swingL,'swing low'); add(o.swingH,'swing high');
+  add(f.swingL,'swing low'); add(f.swingH,'swing high');
+  add(o.w52H,'52-week high'); add(o.pdl,'prior day low'); add(o.pdh,'prior day high');
+  add(f.fib382,'38.2% retracement'); add(f.fib500,'50% retracement');
+  add(f.fib618,'61.8% retracement');
+
+  // ── the stop ──────────────────────────────────────────────────────────
+  // Nearest structural level on the losing side, then a quarter-ATR of air
+  // beneath it so a wick through the level is not an exit.
+  const buf=atr?atr*0.25:entry*0.0025;
+  const below=cand.filter(c=>c.v<entry).sort((a,b)=>b.v-a.v);
+  const above=cand.filter(c=>c.v>entry).sort((a,b)=>a.v-b.v);
+  const side=long?below:above;
+  const pct=v=>Math.abs(entry-v)/entry*100;
+
+  let stop=null,stopSrc=null;
+  for(let i=0;i<side.length;i++){
+    const lvl=side[i];
+    const s=long?(lvl.v-buf):(lvl.v+buf);
+    const r=pct(s);
+    if(r<1)continue;                 // rule 6: too tight, that is a noise stop
+    if(r>10){ break; }               // and everything past here is wider still
+    stop=parseFloat(s.toFixed(2)); stopSrc='under the '+lvl.name;
+    break;
+  }
+  if(stop==null&&atr){
+    stop=parseFloat((long?entry-atr:entry+atr).toFixed(2));
+    stopSrc='1×ATR — no structural level within 1–10% of entry';
+    warn.push('The stop is ATR-based, not structural. '
+      +'The ratio is unearned until you mark the level it should sit under.');
+  }
+
+  // ── the target ────────────────────────────────────────────────────────
+  // At or near the high there is nothing overhead to measure from, so the
+  // extension is the source. Otherwise the nearest structural level in front.
+  // Doc 13's scenario carries TWO targets -- the nearest level in front is
+  // where the first third comes off, and the FULL target is further out. Using
+  // the nearest level as the full target under-reaches badly: on every analyzed
+  // idea on hand it produced a ratio under the floor, not because the trade was
+  // poor but because the target was the next small step rather than where the
+  // move is actually going.
+  let target=null,targetSrc=null,firstLvl=null;
+  const high=parseFloat(o.w52H)||parseFloat(f.swingH)||parseFloat(o.swingH)||0;
+  const nearHigh=high>0&&entry>=high*0.98;
+  const extUp=parseFloat(f.extUp162)||parseFloat(f.extUp127)||null;
+  const extDn=parseFloat(f.extDn162)||parseFloat(f.extDn127)||null;
+  const ext=long?extUp:extDn;
+  const extOk=ext!=null&&(long?ext>entry:ext<entry);
+  // Measured move: the last completed swing projected from entry. A standard
+  // structural target under rule 5 when nothing is marked overhead.
+  const swH=parseFloat(f.swingH)||parseFloat(o.swingH)||0;
+  const swL=parseFloat(f.swingL)||parseFloat(o.swingL)||0;
+  const mm=(swH>0&&swL>0&&swH>swL)?(long?entry+(swH-swL):entry-(swH-swL)):null;
+  const front=long?above:below;
+  firstLvl=front.length?front[0]:null;
+  const reach=v=>(stop!=null&&v!=null)?Math.abs(v-entry)/Math.abs(entry-stop):null;
+  const floorRR=parseFloat(state.settings&&state.settings.minRR)||0;
+  const wants=Math.max(floorRR,1);
+
+  if(nearHigh&&long&&extOk){
+    target=ext; targetSrc='fib 1.618 extension (at highs, nothing overhead)';
+  }else{
+    const beyond=front.slice(1);
+    for(var bi=0;bi<beyond.length;bi++){
+      var rrHere=reach(beyond[bi].v);
+      if(rrHere==null||rrHere>=wants){ target=beyond[bi].v; targetSrc='the '+beyond[bi].name; break; }
+    }
+    if(target==null&&extOk&&(reach(ext)==null||reach(ext)>=wants)){
+      target=ext; targetSrc='fib 1.618 extension';
+    }
+    if(target==null&&mm!=null&&(reach(mm)==null||reach(mm)>=wants)){
+      target=mm; targetSrc='measured move (the last swing, projected from entry)';
+    }
+    if(target==null&&beyond.length){
+      target=beyond[beyond.length-1].v; targetSrc='the '+beyond[beyond.length-1].name;
+    }
+    if(target==null&&firstLvl){ target=firstLvl.v; targetSrc='the '+firstLvl.name; firstLvl=null; }
+    if(target==null&&atr){
+      target=long?entry+atr*2:entry-atr*2;
+      targetSrc='2\u00d7ATR \u2014 no level in front to measure to';
+      warn.push('The target is a multiple of ATR, not a level. '
+        +'Mark the resistance you expect it to reach.');
+    }
+  }
+  if(target!=null)target=parseFloat(target.toFixed(2));
+
+  // ── what follows from them ────────────────────────────────────────────
+  const risk=(stop!=null)?Math.abs(entry-stop):null;
+  const rew =(target!=null)?Math.abs(target-entry):null;
+  const rr=(risk>0&&rew>0)?parseFloat((rew/risk).toFixed(2)):null;
+  // T1 is the nearest level in front when there is one -- a place price has
+  // actually turned beats a third of the way to somewhere.
+  let t1=null,t2=null,t1Src=null;
+  if(target!=null){
+    if(firstLvl&&(long?(firstLvl.v>entry&&firstLvl.v<target):(firstLvl.v<entry&&firstLvl.v>target))){
+      t1=parseFloat(firstLvl.v.toFixed(2)); t1Src='the '+firstLvl.name;
+    }else{
+      t1=parseFloat((entry+(target-entry)/3).toFixed(2));
+      t1Src='a third of the way to the target';
+    }
+    t2=parseFloat((entry+(target-entry)*2/3).toFixed(2));
+  }
+  const cap=(typeof atRiskBudget==='function'?atRiskBudget().budget:0)
+            ||(state.settings&&state.settings.maxLossPerTrade)||0;
+  const shares=(risk>0&&cap>0)?Math.floor(cap/risk):null;
+  const floor=parseFloat(state.settings&&state.settings.minRR)||0;
+  if(rr!=null&&floor>0&&rr<floor)
+    warn.push('R:R 1:'+rr.toFixed(2)+' is under your 1:'+floor+' floor at these levels.');
+  if(risk!=null&&pct(long?entry-risk:entry+risk)>10)
+    warn.push('The stop is more than 10% away, so the size collapses.');
+
+  return {entry:parseFloat(entry.toFixed(2)), direction:long?'LONG':'SHORT',
+          stop:stop, stopSrc:stopSrc, target:target, targetSrc:targetSrc,
+          t1:t1, t1Src:t1Src, t2:t2, rr:rr, shares:shares, warnings:warn,
+          derived:true};
+}
+
 function oreUpdateScenario(){
   const o=state.ore;if(!o)return;
   // Entry paths render whatever route is selected — a wait or options decision
@@ -9980,9 +10136,19 @@ function oreUpdateScenario(){
   // Entry = current price, stop = support - 1 ATR buffer (or support * 0.99 if no ATR)
   const entry=o.price;
   let stop=null,t1=null,t2=null,target=null,shares=null,rr=null;
+  // Propose, do not wait. The engine has the EMAs, the ATR, the swings and the
+  // fibs the moment the analysis lands; making the stop depend on a support
+  // level being typed in first is what left ideas with no levels at all.
+  // A marked level always wins -- this only fills the gap.
+  let derived=null;
+  if(!support||!resistance){
+    try{ derived=atDeriveLevels(o,(o.direction||state.sDir||'LONG')); }catch(e){}
+  }
   if(support){
     const buf=o.atr14?o.atr14*0.25:support*0.01;
     stop=parseFloat((support-buf).toFixed(2));
+  }else if(derived&&derived.stop!=null){
+    stop=derived.stop;
   }
   const riskPerShare=stop?entry-stop:null;
   if(riskPerShare&&riskPerShare>0){
@@ -9991,6 +10157,8 @@ function oreUpdateScenario(){
       target=resistance;
       t1=parseFloat((entry+(resistance-entry)/3).toFixed(2));
       t2=parseFloat((entry+(resistance-entry)*2/3).toFixed(2));
+    } else if(derived&&derived.target!=null){
+      target=derived.target; t1=derived.t1; t2=derived.t2;
     } else if(o.atr14){
       target=parseFloat((entry+o.atr14*2).toFixed(2));
       t1=parseFloat((entry+o.atr14*2/3).toFixed(2));
@@ -10012,6 +10180,27 @@ function oreUpdateScenario(){
   // off. Only a level close to entry that pays under 1:1 to reach fails here.
   const obOk=!obPrimary||!(obPctPrimary!=null&&obPctPrimary<0.34&&rrFirstPrimary!=null&&rrFirstPrimary<1);
 
+  // Say where each level came from. A stop with no stated reason is the thing
+  // 14_Stock_Entry_Setup_and_RR_Gate_Spec.md rule 4 exists to prevent.
+  const srcEl=document.getElementById('ore-level-src');
+  if(srcEl){
+    if(derived&&(derived.stop!=null||derived.target!=null)){
+      srcEl.innerHTML='<div style="font-size:11px;line-height:1.7;border:1px solid var(--blue);'
+        +'border-left:3px solid var(--blue);border-radius:8px;padding:9px 12px;margin:0 0 11px;'
+        +'background:var(--s2)">'
+        +'<strong style="color:var(--blue)">Read from the chart</strong> \u2014 '
+        +'these are proposals; mark your own support or resistance and yours wins.<br>'
+        +(!support&&derived.stopSrc?('<span style="color:var(--fg3)">Stop</span> '
+           +(derived.stop!=null?'$'+fmt(derived.stop,2):'\u2014')+' \u00b7 '+derived.stopSrc+'<br>'):'')
+        +(!resistance&&derived.targetSrc?('<span style="color:var(--fg3)">Target</span> '
+           +(derived.target!=null?'$'+fmt(derived.target,2):'\u2014')+' \u00b7 '+derived.targetSrc+'<br>'):'')
+        +(!resistance&&derived.t1Src?('<span style="color:var(--fg3)">T1</span> '
+           +(derived.t1!=null?'$'+fmt(derived.t1,2):'\u2014')+' \u00b7 '+derived.t1Src+'<br>'):'')
+        +(derived.warnings||[]).map(function(x){
+            return '<span style="color:var(--gold)">\u26a0 '+x+'</span><br>';}).join('')
+        +'</div>';
+    } else srcEl.innerHTML='';
+  }
   document.getElementById('ore-stock-calc').innerHTML=`
     <div class="calc-item"><div class="calc-lbl">Entry</div><div class="calc-val mono">$${fmt(entry,2)}</div></div>
     <div class="calc-item"><div class="calc-lbl">Stop Loss</div><div class="calc-val mono" style="color:var(--red)">${stop?'$'+fmt(stop,2):'—'}</div></div>
