@@ -32,7 +32,7 @@ T('the watchlist render path puts the board on screen',()=>
   as(el().innerHTML.length>1000,'board length '+el().innerHTML.length));
 T('the top tier is the first thing on it',()=>{
   const i1=vis.indexOf('ON TWO OR MORE SERVICES');
-  const i2=vis.indexOf('RE-CALLED TWICE OR MORE');
+  const i2=vis.indexOf('RE-CALLED 2+');
   as(i1>0&&i2>i1,'tiers are out of order: '+i1+' / '+i2);
   as(vis.indexOf('SHOP')>0&&vis.indexOf('SHOP')<i2,'SHOP is not in tier 1');
 });
@@ -41,13 +41,13 @@ T('the bottom tier is collapsed, not 154 rows of scroll',()=>{
   as(vis.indexOf('Called once, by one service (154)')>0,'tier 3 count not shown');
 });
 T('the board stays short enough to read without scrolling past it',()=>{
-  as(vis.length<4000,'visible characters: '+vis.length);
-  as(vis.indexOf('more in this tier')>0,'the tail of a tier is not folded away');
+  as(vis.length<1600,'visible characters: '+vis.length);
+  as(/\+\d+ more/.test(vis),'the tail of a tier is not folded away');
 });
 T('a service chip filters the board and survives a re-render',()=>{
   w.atFoolSetSvc('DI');
   const t=(w.document.getElementById('wl-fool-conv').textContent||'').replace(/\s+/g,' ');
-  as(t.indexOf('Showing only names Dividend Investor holds')>0,'filter note missing');
+  as(t.indexOf('Showing only Dividend Investor names')>0,'filter note missing');
   as(t.indexOf('SHOP')<0,'SHOP is not a DI name and must drop out');
   as(t.indexOf('SPG')>0,'SPG is a DI name and must remain');
   w.atFoolSetSvc('DI');

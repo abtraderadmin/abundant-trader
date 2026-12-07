@@ -140,7 +140,9 @@ t('a thesis that was passed on stays passed on through a refresh',()=>{
   reset();
   const sa=csv(row('ZEBRA','Buy','2026-01-05',80,14,'Industrials'));
   file('SA',sa);
-  w.eval("state.discoveries.filter(function(d){return d.ticker==='ZEBRA';})[0].status='reject'");
+  // 'rejected' is the app's status. Setting 'reject' here is what let the
+  // mismatched comparison in the commit path pass unnoticed.
+  w.oreSetDiscoveryStatus(w.eval("state.discoveries.filter(function(d){return d.ticker==='ZEBRA';})[0].id"),'rejected');
   file('SA',sa);
   assert.ok(find(board(),'ZEBRA').rejected,'a refresh put a rejected name back');
 });
@@ -245,9 +247,9 @@ t('the board names both tiers and is empty before anything is imported',()=>{
   file('RB',csv(row('AGREED','Buy','2026-01-05',80,1,'Industrials')));
   const h=w.atFoolConvictionHtml();
   assert.ok(h.indexOf('ON TWO OR MORE SERVICES')>=0,'tier 1 heading missing');
-  assert.ok(h.indexOf('RE-CALLED TWICE OR MORE')>=0,'tier 2 heading missing');
+  assert.ok(h.indexOf('RE-CALLED 2+')>=0,'tier 2 heading missing');
   assert.ok(h.indexOf('AGREED')>=0,'the name is not on the board');
-  assert.ok(h.indexOf('2 svc')>=0,'the service count is not shown');
+  assert.ok(h.indexOf('2\u00d7svc')>=0,'the service count is not shown');
 });
 
 t('a held name is marked as held rather than offered as a new buy',()=>{
@@ -258,7 +260,11 @@ t('a held name is marked as held rather than offered as a new buy',()=>{
   file('RB',csv(row('AGREED','Buy','2026-01-05',80,1,'Industrials')));
   const h=w.atFoolConvictionHtml();
   assert.ok(h.indexOf('held')>=0,'a held position is not flagged');
-  assert.ok(h.indexOf('Test Brokerage')>=0,'the account holding it is not named');
+  // The account name moved to the badge's tooltip when the rows were
+  // compacted to one line each. It must still be there -- "held" without
+  // saying where is half an answer.
+  assert.ok(h.indexOf('Held in Test Brokerage')>=0,
+    'the account holding it is no longer named anywhere');
   w.eval('state.stockHoldings={}');
 });
 
@@ -330,6 +336,127 @@ t('a sell call still carries the short-side direction after merging',()=>{
   file('HG',csv(row('ZEBRA','Buy','2022-09-01',69,15,'Information Technology')));
   const d=w.eval("JSON.stringify(state.discoveries.filter(function(x){return x.ticker==='ZEBRA';})[0])");
   assert.strictEqual(JSON.parse(d).direction,'SHORT');
+});
+
+console.log('— the Ranker export, and being able to act on a row');
+
+const RHEAD='"Rank","Symbol","Hidden Gems Superscore","Rulebreakers Superscore",'
+  +'"Price","Change %","Fool 5Y","Market Cap","cmaTagLabel","1Y Rev. Growth","Beta",'
+  +'"P/E Ratio","1Y FCF Growth","Rec Date","1Y Return","5Y Return","Sector",'
+  +'"Div Yield","Gross Margin","Times Rec\'d"';
+const rrow=(rank,sym,hg,rb,f5y)=>
+  ['"'+rank+'"','"'+sym+'"','"'+hg+'"','"'+rb+'"','"100.00"','"0.5"','"'+f5y+'"',
+   '"1000"','"Moderate"','"5.0"','"1.0"','"20.0"','"5.0"','"2026-01-05T18:00:00Z"',
+   '"10.0"','"50.0"','"Industrials"','""','"50.0"','"3"'].join(',');
+const rcsv=(...rows)=>[RHEAD].concat(rows).join('\n');
+
+t('the Ranker export needs its superscores to be recognised',()=>{
+  assert.strictEqual(w.oreParseFoolRanker(rcsv(rrow(1,'ZEBRA',90,85,80))).length,1);
+  // A scorecard export also has Rank-ish and Symbol columns; only the Ranker
+  // carries the superscores, and mistaking one for the other would wipe the
+  // service membership that the whole board is built on.
+  assert.strictEqual(w.oreParseFoolRanker(csv(
+    row('ZEBRA','Buy','2026-01-05',80,14,'Industrials'))).length,0,
+    'a scorecard was parsed as the Ranker');
+});
+
+t('the Ranker adds rank and leaves service membership untouched',()=>{
+  reset();
+  file('SA',csv(row('ZEBRA','Buy','2026-01-05',80,14,'Industrials'),
+                row('ZEBRA','Buy','2024-01-05',80,14,'Industrials')));
+  file('RB',csv(row('ZEBRA','Buy','2025-01-05',80,14,'Industrials')));
+  const before=find(board(),'ZEBRA');
+  w.atFoolRankerCommit(w.oreParseFoolRanker(rcsv(rrow(7,'ZEBRA',91,88,80))));
+  const after=find(board(),'ZEBRA');
+  assert.strictEqual(after.rank,7,'rank not applied: '+after.rank);
+  assert.strictEqual(after.svcCount,before.svcCount,'services changed');
+  assert.strictEqual(after.repMax,before.repMax,'re-call count changed');
+  assert.strictEqual(after.d.hgScore,91); assert.strictEqual(after.d.rbScore,88);
+});
+
+t('a name only the Ranker lists is bottom tier, however well ranked',()=>{
+  reset();
+  file('SA',csv(row('TWOSVC','Buy','2026-01-05',50,1,'Industrials')));
+  file('RB',csv(row('TWOSVC','Buy','2026-01-05',50,1,'Industrials')));
+  w.atFoolRankerCommit(w.oreParseFoolRanker(rcsv(rrow(1,'RNKONE',99,99,99))));
+  const C=board();
+  eqList(C.t1.map(r=>r.symbol),['TWOSVC'],'tier 1');
+  eqList(C.t3.map(r=>r.symbol),['RNKONE'],
+    'a rank-1 name no service of yours holds must not outrank one two services hold:');
+});
+
+t('rank breaks a tie that the service counts leave level',()=>{
+  reset();
+  ['AAA','BBB'].forEach(sym=>{
+    file('SA',csv(row(sym,'Buy','2026-01-05',80,1,'Industrials')));
+    file('RB',csv(row(sym,'Buy','2026-01-05',80,1,'Industrials')));
+  });
+  w.atFoolRankerCommit(w.oreParseFoolRanker(
+    rcsv(rrow(50,'AAA',80,80,80),rrow(5,'BBB',80,80,80))));
+  eqList(board().t1.map(r=>r.symbol),['BBB','AAA'],'better rank must come first');
+});
+
+t('an unranked name sorts after a ranked one, not before it',()=>{
+  reset();
+  ['RANKED','NORANK'].forEach(sym=>{
+    file('SA',csv(row(sym,'Buy','2026-01-05',80,1,'Industrials')));
+    file('RB',csv(row(sym,'Buy','2026-01-05',80,1,'Industrials')));
+  });
+  w.atFoolRankerCommit(w.oreParseFoolRanker(rcsv(rrow(100,'RANKED',80,80,80))));
+  eqList(board().t1.map(r=>r.symbol),['RANKED','NORANK'],
+    'a missing rank must not sort as rank zero:');
+});
+
+t('every row can be acted on -- analysed, or passed and undone',()=>{
+  reset();
+  file('SA',csv(row('ZEBRA','Buy','2026-01-05',80,1,'Industrials')));
+  file('RB',csv(row('ZEBRA','Buy','2026-01-05',80,1,'Industrials')));
+  const id=find(board(),'ZEBRA').d.id;
+  const h=w.atFoolConvictionHtml();
+  // A Fool thesis carries no entry, stop or target, so without this the row
+  // was a dead end: nothing to click, no way to get levels, no way to buy it.
+  assert.ok(h.indexOf('oreAnalyzeDiscovery('+id+')')>=0,'no Analyze action');
+  assert.ok(h.indexOf("oreSetDiscoveryStatus("+id+",'rejected')")>=0,'no Pass action');
+  w.oreSetDiscoveryStatus(id,'rejected');
+  const h2=w.atFoolConvictionHtml();
+  assert.ok(h2.indexOf("oreSetDiscoveryStatus("+id+",'watch')")>=0,
+    'a passed row offers no way back');
+});
+
+console.log('— where a manually typed idea came from');
+
+t('the analyzer offers every registered source and no others',()=>{
+  w.oreSourceOptions();
+  const sel=w.document.getElementById('ore-src');
+  assert.ok(sel,'no source picker on the analyzer');
+  const vals=Array.from(sel.options).map(o=>o.value);
+  const known=JSON.parse(w.eval('JSON.stringify(Object.keys(AT_SOURCES))'));
+  assert.strictEqual(vals.join(','),known.join(','),
+    'the picker has drifted from the source registry');
+  vals.forEach(v=>assert.ok(w.atRulesetOf({source:v}),v+' resolves to no ruleset'));
+});
+
+t('a typed ticker takes the picker, an imported one keeps its service',()=>{
+  w.oreSourceOptions();
+  w.eval("state.oreAlert=null");
+  w.document.getElementById('ore-src').value='mbg';
+  assert.strictEqual(w.oreRunSource('ZEBRA').source,'mbg',
+    'a hand-typed idea must take the source the user chose');
+  w.eval("state.oreAlert={ticker:'ZEBRA',source:'acorn_wealth',ruleset:null}");
+  assert.strictEqual(w.oreRunSource('ZEBRA').source,'acorn_wealth',
+    "an imported ticker must keep the service it arrived from, not the picker's value");
+  // A stale alert for a different ticker must not leak onto this one.
+  assert.strictEqual(w.oreRunSource('OTHER').source,'mbg',
+    'a leftover alert for another ticker bled into this run');
+  w.eval("state.oreAlert=null");
+});
+
+t('an unknown source falls back to the analyzer rather than being stored',()=>{
+  w.oreSourceOptions();
+  w.eval("state.oreManualSource='not_a_real_source'");
+  w.document.getElementById('ore-src').value='';
+  assert.strictEqual(w.oreRunSource('ZEBRA').source,'analyzer');
+  w.eval("state.oreManualSource=null");
 });
 
 console.log(fails?('\n'+fails+' failing'):'\nall green');
