@@ -9988,9 +9988,14 @@ function oreRenderSetups(o,support,resistance,maxLoss){
 //
 // Every number comes back with the name of the level it came from. A stop with
 // no reason is the thing rule 4 exists to prevent.
-function atDeriveLevels(o,dir){
+// entryAt: the level the plan actually triggers at. An idea carrying a
+// published entry must be measured from THAT, not from today's price -- those
+// are different numbers and mixing them is how KMB ended up with a target
+// identical to its entry. Anchored on the price only when nothing else is set,
+// which is the fresh-analysis case.
+function atDeriveLevels(o,dir,entryAt){
   if(!o)return null;
-  const entry=parseFloat(o.price);
+  const entry=parseFloat((entryAt!=null&&parseFloat(entryAt)>0)?entryAt:o.price);
   if(!(entry>0))return null;
   const long=String(dir||'LONG').toUpperCase()!=='SHORT';
   const atr=parseFloat(o.atr14)||0;
@@ -11297,58 +11302,83 @@ const WL_BANDS=[
   {k:'blocked',label:'Fails a rule',         note:'kept for the record, not for today'}
 ];
 function wlTriage(d){
+  let usingDerived=null;
   const p=wlProx(d);
   const sc=(d.stockScenario&&d.stockScenario.entry)?d.stockScenario:d;
   const dir=sc.direction||d.direction;
-  const entry=parseFloat(sc.entry), stop=parseFloat(sc.stop), target=parseFloat(sc.target);
+  const entry=parseFloat(sc.entry);
+  let stop=parseFloat(sc.stop), target=parseFloat(sc.target);
   const fault=(typeof atPlanFault==='function')?atPlanFault(dir,entry,stop,target):null;
   if(fault)return{band:'blocked',why:fault,prox:p};
+  // No stored stop is not the same as no plan. The engine has the EMAs, the
+  // ATR, the swings and the fibs; 13_Opportunity_Review_Engine.md says it
+  // proposes and you review. Asking for a number it can work out itself is
+  // what put four tradeable ideas in "needs something from you".
+  //
+  // The old row did ask, and asked badly: it offered the support level as the
+  // stop and then measured R:R against the STORED target, which is the first
+  // level overhead. That produced 1:0.44, 1:0.35, 1:0.61 and read as "your
+  // floor rejects these" when what was really wrong is that the target had not
+  // been stepped out. atDeriveLevels does both halves together.
+  let derivedPlan=null;
+  if(!(stop>0)||!(target>0)){
+    // Measured from the entry this idea triggers at, not from today's price.
+    try{ derivedPlan=atDeriveLevels(d,dir,entry>0?entry:null); }catch(e){}
+  }
   if(!(stop>0)){
-    // Three different problems were reading as one. An idea with no levels at
-    // all does not need a stop typed into it, it needs analysing -- saying
-    // "no stop published" sent you looking for a field to fill on a row that
-    // has nothing to fill it against.
     if(!(entry>0))
       return{band:'needs',why:'No levels saved \u2014 run Analyze to get an entry, '
         +'stop and target before this can be judged.',prox:p,noLevels:true};
-    // The analyzer already worked out the level a stop belongs at; it just was
-    // never adopted as one. Offer it rather than make it be looked up.
-    const long=String(dir||'LONG').toUpperCase()!=='SHORT';
-    const sug=parseFloat(long?d.support:d.resistance);
-    const ok=isFinite(sug)&&sug>0&&(long?sug<entry:sug>entry);
-    // What the suggestion would actually give, worked out now rather than
-    // after it is committed. Four of the five analyzer ideas on hand fail the
-    // R:R floor once their support is adopted as the stop -- that is worth
-    // knowing before typing, not after.
-    var sRR=null, sFit=null;
-    if(ok&&target>0){
-      var sRisk=Math.abs(entry-sug), sRew=Math.abs(target-entry);
-      if(sRisk>0){
-        sRR=sRew/sRisk;
-        var sCap=(typeof atRiskBudget==='function'?atRiskBudget().budget:0)
-                 ||(state.settings&&state.settings.maxLossPerTrade)||0;
-        if(sCap>0)sFit=Math.floor(sCap/sRisk);
-      }
+    if(derivedPlan&&derivedPlan.stop!=null&&derivedPlan.target!=null){
+      // Take the plan WHOLE. The stop and the target are worked out as a pair:
+      // the target is stepped out until it pays against that specific stop.
+      // Pairing a derived stop with the stored target -- which on an analyzer
+      // row is just the first level overhead, not a user's choice -- gave CLX
+      // 1:0.40 when the paired plan gives 1:4.20, and sent four tradeable
+      // ideas to "fails a rule". A plan with no stop was never a plan, so
+      // there is nothing of yours here to overwrite; a level you set yourself
+      // still wins, because then the stop exists and this branch never runs.
+      stop=derivedPlan.stop;
+      target=derivedPlan.target;
+      usingDerived=derivedPlan;
+    }else{
+      // Be specific about which half is missing. Some ideas were saved with
+      // nothing but a support and a resistance -- no ATR, no EMAs, no swings,
+      // no fibs -- and on a breakout entry the resistance IS the entry, so
+      // there is genuinely no level in front to target. The engine cannot
+      // invent one; re-running Analyze is what fetches the rest.
+      const long2=String(dir||'LONG').toUpperCase()!=='SHORT';
+      const haveStop=derivedPlan&&derivedPlan.stop!=null;
+      return{band:'needs',
+        why: haveStop
+          ? ('A stop reads off the chart at $'+fmt(derivedPlan.stop,2)+' ('
+             +derivedPlan.stopSrc+'), but there is no level beyond the entry to '
+             +'target \u2014 run Analyze to pull the ATR, EMAs and swing levels, '
+             +'or set a target yourself.')
+          : ('The chart read is too thin to place a stop or a target \u2014 run '
+             +'Analyze to pull the levels.'),
+        prox:p, needStop:true, suggestStop:haveStop?derivedPlan.stop:null,
+        suggestStopSrc:haveStop?derivedPlan.stopSrc:null,
+        needTarget:!!haveStop, isShort:!long2};
     }
-    return{band:'needs',
-      why:'No stop published \u2014 set one and the size and R:R follow.',
-      prox:p, needStop:true, suggestStop:ok?sug:null, isShort:!long,
-      suggestRR:sRR, suggestFit:sFit};
+  }else if(!(target>0)&&derivedPlan&&derivedPlan.target!=null){
+    target=derivedPlan.target;
+    usingDerived=derivedPlan;
   }
   const risk=Math.abs(entry-stop), rew=Math.abs(target-entry);
   const rr=(risk>0&&rew>0)?rew/risk:null;
   const floor=parseFloat(state.settings&&state.settings.minRR)||0;
   if(floor>0&&rr!=null&&rr<floor)
-    return{band:'blocked',why:'R:R 1:'+rr.toFixed(2)+' is below your 1:'+floor+' floor.',prox:p,rr:rr};
+    return{band:'blocked',why:'R:R 1:'+rr.toFixed(2)+' is below your 1:'+floor+' floor.',prox:p,rr:rr,derivedFrom:usingDerived};
   const cap=(typeof atRiskBudget==='function'?atRiskBudget().budget:0)
             ||(state.settings&&state.settings.maxLossPerTrade)||0;
   const fit=(risk>0&&cap>0)?Math.floor(cap/risk):null;
   if(fit!=null&&fit<1)
-    return{band:'blocked',why:'One share risks $'+fmt(risk,2)+', over your $'+fmt(cap,0)+' cap.',prox:p,rr:rr};
-  if(!p)return{band:'needs',why:'No price yet \u2014 press Check prices.',prox:null,rr:rr,fit:fit};
-  if(p.abs<=1)  return{band:'ready', prox:p,rr:rr,fit:fit};
-  if(p.abs<=3)  return{band:'close', prox:p,rr:rr,fit:fit};
-  return{band:'waiting',prox:p,rr:rr,fit:fit};
+    return{band:'blocked',why:'One share risks $'+fmt(risk,2)+', over your $'+fmt(cap,0)+' cap.',prox:p,rr:rr,derivedFrom:usingDerived};
+  if(!p)return{band:'needs',why:'No price yet \u2014 press Check prices.',prox:null,rr:rr,fit:fit,derivedFrom:usingDerived};
+  if(p.abs<=1)  return{band:'ready', prox:p,rr:rr,fit:fit,derivedFrom:usingDerived};
+  if(p.abs<=3)  return{band:'close', prox:p,rr:rr,fit:fit,derivedFrom:usingDerived};
+  return{band:'waiting',prox:p,rr:rr,fit:fit,derivedFrom:usingDerived};
 }
 
 async function wlRefreshPrices(){

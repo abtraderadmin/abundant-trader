@@ -30,23 +30,40 @@ const seed=disc=>{
 };
 const paint=()=>{ w.showScreen('watchlist'); w.watchlistRender(); };
 
-t('a long with an entry and a support is offered its support as the stop',()=>{
+t('an idea the engine can plan is graded, not asked about',()=>{
+  // Behaviour changed deliberately: the engine derives the stop AND steps the
+  // target out, so a row with a usable chart read no longer stalls asking for
+  // a number it can work out. It only asks when the read is too thin.
   const S=seed([{id:1,ticker:'KMB',status:'watch',direction:'LONG',source:'analyzer',
-    livePrice:114,support:106.79,
+    livePrice:114,support:106.79,atr14:1.2,e20:110,e50:104,
+    swingL:102,swingH:121,w52H:121,
+    fibs:{swingL:102,swingH:121,fib382:109.3,fib500:111.5,fib618:113.7,
+          extUp127:126.2,extUp162:132.7},
     stockScenario:{direction:'LONG',entry:114.54,target:117.27}}]);
   const r=w.wlTriage(S.discoveries[0]);
-  assert.strictEqual(r.needStop,true);
-  assert.strictEqual(r.suggestStop,106.79);
-  assert.strictEqual(r.isShort,false);
+  assert.ok(!r.needStop,'it should no longer ask for a stop');
+  assert.ok(r.derivedFrom,'and should say the levels were derived');
+  assert.ok(r.rr>0,'with a usable ratio, got '+r.rr);
 });
 
-t('a short is offered its resistance, not its support',()=>{
+t('the stop is buffered below the level, not placed on it',()=>{
+  // A quarter-ATR of air, so a wick through the level is not an exit.
+  const S=seed([{id:1,ticker:'KMB',status:'watch',direction:'LONG',source:'analyzer',
+    livePrice:114,support:106.79,atr14:1.16,
+    stockScenario:{direction:'LONG',entry:114.54,target:117.27}}]);
+  const L=w.atDeriveLevels(S.discoveries[0],'LONG',114.54);
+  assert.ok(L.stop<106.79,'the stop must sit UNDER the level, got '+L.stop);
+  assert.ok(L.stop>106.0,'but not far under, got '+L.stop);
+  assert.match(L.stopSrc,/support/);
+});
+
+t('a short stops out above its entry, buffered',()=>{
   const S=seed([{id:1,ticker:'T',status:'watch',direction:'SHORT',source:'analyzer',
-    livePrice:21,support:21.23,resistance:22.19,
+    livePrice:21,support:19.5,resistance:22.19,atr14:0.2,
     stockScenario:{direction:'SHORT',entry:21.23,target:19.61}}]);
-  const r=w.wlTriage(S.discoveries[0]);
-  assert.strictEqual(r.suggestStop,22.19,'a short stops out above, not below');
-  assert.strictEqual(r.isShort,true);
+  const L=w.atDeriveLevels(S.discoveries[0],'SHORT',21.23);
+  assert.ok(L.stop>21.23,'a short stops out above entry, got '+L.stop);
+  assert.ok(L.target<21.23,'and targets below, got '+L.target);
 });
 
 t('a level on the wrong side is not suggested',()=>{
@@ -58,26 +75,29 @@ t('a level on the wrong side is not suggested',()=>{
   assert.strictEqual(r.suggestStop,null,'must not offer a stop above a long entry');
 });
 
-t('what the suggestion would give is shown before it is committed',()=>{
-  const S=seed([{id:1,ticker:'KMB',status:'watch',direction:'LONG',source:'analyzer',
-    livePrice:114,support:106.79,
-    stockScenario:{direction:'LONG',entry:114.54,target:117.27}}]);
+t('a thin chart read says which half is missing',()=>{
+  // Only a support and a resistance, and on a breakout entry the resistance IS
+  // the entry -- so a stop reads off the chart but nothing lies beyond the
+  // entry to target. The row must say exactly that rather than "no stop".
+  const S=seed([{id:1,ticker:'TGT',status:'watch',direction:'LONG',source:'analyzer',
+    livePrice:176,support:157.64,resistance:167.60,
+    stockScenario:{direction:'LONG',entry:167.60}}]);
   const r=w.wlTriage(S.discoveries[0]);
-  // risk 7.75, reward 2.73 -> 0.35, under the 1.5 floor
-  assert.ok(Math.abs(r.suggestRR-0.3523)<0.01,'got '+r.suggestRR);
-  const out=w.wlOppsHtml();
-  assert.match(out,/R:R 1:0\.35/,'the row must show what the suggestion gives');
-  assert.match(out,/under your floor/,'and flag that it fails');
+  assert.strictEqual(r.band,'needs');
+  assert.match(r.why,/no level beyond the entry to target/);
+  assert.ok(r.suggestStop>0,'the stop it CAN read must still be offered');
+  assert.strictEqual(r.needTarget,true);
 });
 
-t('the field is on the row, pre-filled',()=>{
-  const S=seed([{id:1,ticker:'KMB',status:'watch',direction:'LONG',source:'analyzer',
-    livePrice:114,support:106.79,
-    stockScenario:{direction:'LONG',entry:114.54,target:117.27}}]);
+t('the field is still there, pre-filled, where a stop must be set by hand',()=>{
+  const S=seed([{id:1,ticker:'TGT',status:'watch',direction:'LONG',source:'analyzer',
+    livePrice:176,support:157.64,resistance:167.60,
+    stockScenario:{direction:'LONG',entry:167.60}}]);
   paint();
   const el=doc.getElementById('wl-stop-1');
   assert.ok(el,'no stop field rendered on the row');
-  assert.strictEqual(parseFloat(el.value),106.79,'must arrive pre-filled');
+  assert.ok(parseFloat(el.value)>0,'must arrive pre-filled, got '+el.value);
+  assert.ok(parseFloat(el.value)<167.60,'and below the entry on a long');
 });
 
 t('setting a stop grades the idea and moves it out of "needs"',()=>{

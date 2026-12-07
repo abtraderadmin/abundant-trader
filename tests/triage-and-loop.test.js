@@ -158,7 +158,10 @@ t('no stop and no price land in "needs you", each saying which',()=>{
     idea({id:2,ticker:'NOPX',livePrice:null})
   ]);
   const a=w.wlTriage(S.discoveries[0]), b=w.wlTriage(S.discoveries[1]);
-  assert.strictEqual(a.band,'needs'); assert.match(a.why,/No stop published/);
+  // The engine now derives what it can, so a thin chart read says which half
+  // it could not supply rather than a blanket "no stop published".
+  assert.strictEqual(a.band,'needs');
+  assert.match(a.why,/too thin|no level beyond the entry/);
   assert.strictEqual(b.band,'needs'); assert.match(b.why,/No price yet/);
 });
 
