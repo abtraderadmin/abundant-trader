@@ -273,5 +273,64 @@ t('the board survives a record with no services recorded',()=>{
   assert.ok(w.atFoolConvictionHtml().indexOf('OLDREC')>=0);
 });
 
+console.log('— when the two Fool feeds disagree');
+
+// The New Recs page carries the current call. A scorecard row carries the
+// action of that recommendation, which can be years old: a name Fool told you
+// to sell last month can still read "Buy" on a scorecard dated 2022. The newer
+// call has to win, or the board presents a sell as a multi-service buy.
+const newRec=(sym,act,date,svc)=>{
+  w.eval('state.discoveries.unshift('+JSON.stringify({
+    id:99,ticker:sym,source:'motley_fool',ruleset:'fool',status:'watch',
+    action:act,actionSrc:'newrecs',actionDate:date,alertDate:date,
+    services:[svc]})+')');
+};
+
+t('a New Recs sell is not overwritten by an older scorecard buy',()=>{
+  reset();
+  newRec('ZEBRA','SELL','2026-11-10','SA');
+  file('HG',csv(row('ZEBRA','Buy','2022-09-01',69,15,'Information Technology')));
+  const z=find(board(),'ZEBRA');
+  assert.strictEqual(z.action,'SELL','the stale scorecard buy won: '+z.action);
+  assert.strictEqual(z.d.actionSrc,'newrecs');
+  assert.strictEqual(z.d.scorecardAction,'BUY','the scorecard view was discarded');
+});
+
+t('the disagreement is stated on the row, not quietly resolved',()=>{
+  reset();
+  newRec('ZEBRA','SELL','2026-11-10','SA');
+  file('HG',csv(row('ZEBRA','Buy','2022-09-01',69,15,'Information Technology')));
+  const z=find(board(),'ZEBRA');
+  assert.ok(z.conflict,'no conflict recorded');
+  assert.ok(z.conflict.indexOf('BUY')>=0&&z.conflict.indexOf('SELL')>=0,
+    'the conflict text must name both calls: '+z.conflict);
+  const h=w.atFoolConvictionHtml();
+  assert.ok(h.indexOf('New Recs called SELL')>=0,'the board does not show the conflict');
+});
+
+t('a scorecard row that is genuinely newer does win',()=>{
+  reset();
+  newRec('ZEBRA','SELL','2024-01-01','SA');
+  file('HG',csv(row('ZEBRA','Buy','2026-06-01',69,15,'Information Technology')));
+  const z=find(board(),'ZEBRA');
+  assert.strictEqual(z.action,'BUY','a newer scorecard rec must take over: '+z.action);
+  assert.strictEqual(z.conflict,'','a superseded call is not a conflict');
+});
+
+t('agreement between the feeds raises no warning',()=>{
+  reset();
+  newRec('ZEBRA','BUY','2026-11-10','SA');
+  file('HG',csv(row('ZEBRA','Buy','2022-09-01',69,15,'Information Technology')));
+  assert.strictEqual(find(board(),'ZEBRA').conflict,'');
+});
+
+t('a sell call still carries the short-side direction after merging',()=>{
+  reset();
+  newRec('ZEBRA','SELL','2026-11-10','SA');
+  file('HG',csv(row('ZEBRA','Buy','2022-09-01',69,15,'Information Technology')));
+  const d=w.eval("JSON.stringify(state.discoveries.filter(function(x){return x.ticker==='ZEBRA';})[0])");
+  assert.strictEqual(JSON.parse(d).direction,'SHORT');
+});
+
 console.log(fails?('\n'+fails+' failing'):'\nall green');
 process.exit(fails?1:0);

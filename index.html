@@ -12772,6 +12772,13 @@ function oreParseFoolScorecard(text,svcCode){
     return {
       ticker:sym, direction:(action==='SELL'?'SHORT':'LONG'),
       source:'motley_fool', ruleset:'fool', action:action,
+      // Where the action came from, because the two Fool feeds disagree and
+      // one of them is right. A scorecard's Action column is the action of the
+      // rec ROW -- TEAM reads "Buy" on Hidden Gems dated 2022 while the New
+      // Recs page called it a SELL on 11/10 -- so a scorecard must never
+      // overwrite a newer New Recs call. Without this the board would present
+      // a name Fool told you to sell as a two-service buy.
+      actionSrc:'scorecard', actionDate:o.latest,
       services:[svc], foolSvcRecs:recs,
       fool5y:o.f5, timesRecd:o.tr, sector:o.sector, riskType:o.cma,
       alertDate:o.latest, returnSinceRec:(o.ret!=null?(o.ret>0?'+':'')+fmt(o.ret,1)+'%':''),
@@ -12813,6 +12820,31 @@ function atFoolMergeInto(prior,item){
   svcs.forEach(function(c){ if(!(recs[c]>0))recs[c]=1; });
   return {services:svcs, foolSvcRecs:recs};
 }
+// Which of the two Fool feeds decides what Fool is saying NOW.
+//
+// The New Recs page carries the current call; a scorecard row carries the
+// action of that recommendation, which can be years old. So a New Recs call
+// wins over a scorecard, and a scorecard only sets the action where there is
+// no New Recs call to defer to. Where they disagree the row says so, because
+// "two services rate this a buy, and Fool told you to sell it last month" is
+// the single most useful thing on the board and the easiest to lose.
+function atFoolAction(prior,item){
+  const scAct=String(item.action||'BUY').toUpperCase();
+  const scDate=item.alertDate||'';
+  if(!prior)return {action:scAct,src:'scorecard',date:scDate,conflict:''};
+  const pAct=String(prior.action||'').toUpperCase();
+  const pSrc=prior.actionSrc||(prior.foolSvcRecs?'scorecard':'newrecs');
+  const pDate=prior.actionDate||prior.alertDate||'';
+  if(pSrc==='scorecard')return {action:scAct,src:'scorecard',date:scDate,conflict:''};
+  // A New Recs call stands unless the scorecard row is actually newer.
+  if(scDate&&pDate&&scDate>pDate)
+    return {action:scAct,src:'scorecard',date:scDate,conflict:''};
+  return {action:(pAct||scAct), src:'newrecs', date:pDate,
+    conflict:(pAct&&scAct&&pAct!==scAct)
+      ?('scorecard still lists '+scAct+'; New Recs called '+pAct
+        +(pDate?(' on '+pDate):''))
+      :''};
+}
 function atFoolScorecardCommit(items){
   if(!Array.isArray(state.discoveries))state.discoveries=[];
   let added=0, merged=0;
@@ -12831,6 +12863,7 @@ function atFoolScorecardCommit(items){
     }
     const m=prior?atFoolMergeInto(prior,item):{services:(item.services||[]),
       foolSvcRecs:(item.foolSvcRecs||{})};
+    const act=atFoolAction(prior,item);
     const rec={
       id:(prior&&prior.id!=null)?prior.id:(Date.now()+Math.floor(Math.random()*1000)),
       ticker:sym,
@@ -12842,9 +12875,12 @@ function atFoolScorecardCommit(items){
       // put something back on the list that was looked at and passed on.
       routeDecision:(prior&&prior.status==='reject')?'reject':'watch',
       status:(prior&&prior.status==='reject')?'reject':'watch',
-      source:'motley_fool', ruleset:'fool', direction:item.direction,
+      source:'motley_fool', ruleset:'fool',
+      direction:(act.action==='SELL'?'SHORT':'LONG'),
       entry:null, stop:null, target:null, shares:null, rr:null, totalRisk:null,
-      action:item.action, services:m.services, foolSvcRecs:m.foolSvcRecs,
+      action:act.action, actionSrc:act.src, actionDate:act.date,
+      scorecardAction:item.action, actionConflict:act.conflict,
+      services:m.services, foolSvcRecs:m.foolSvcRecs,
       fool5y:(item.fool5y!=null?item.fool5y:(prior?prior.fool5y:null)),
       timesRecd:(item.timesRecd!=null?item.timesRecd:(prior?prior.timesRecd:null)),
       sector:item.sector||(prior?prior.sector:'')||'',
@@ -12892,7 +12928,8 @@ function atFoolConviction(svcFilter){
     const row={d:d, symbol:String(d.ticker||'').toUpperCase(),
       svcs:svcs, svcCount:svcs.length, repMax:repMax, repTotal:repTotal,
       fool5y:(d.fool5y!=null?d.fool5y:null), action:String(d.action||'BUY').toUpperCase(),
-      sector:d.sector||'', rejected:(d.status==='reject')};
+      sector:d.sector||'', rejected:(d.status==='reject'),
+      conflict:(d.actionConflict||'')};
     out.total++;
     if(row.svcCount>=2)out.t1.push(row);
     else if(row.repMax>=2)out.t2.push(row);
@@ -12975,6 +13012,8 @@ function atFoolConvictionHtml(){
       +(h.length?('<span style="color:var(--green);font-weight:700">● held · '
         +h.join(', ')+'</span>'):'')
       +(r.rejected?'<span style="color:var(--fg3)">passed</span>':'')
+      +(r.conflict?('<span style="flex:1 1 100%;color:var(--gold)">\u26a0 '
+        +r.conflict+'</span>'):'')
       +(reps&&showSvc?('<span style="flex:1 1 100%;color:var(--fg3)">re-called: '+reps+'</span>'):'')
     +'</div>';
   };
