@@ -252,19 +252,64 @@ t('the board names both tiers and is empty before anything is imported',()=>{
   assert.ok(h.indexOf('2\u00d7svc')>=0,'the service count is not shown');
 });
 
-t('a held name is marked as held rather than offered as a new buy',()=>{
+t('a name you own appears once, in the owned block, and not in the tiers',()=>{
   reset();
   w.eval("state.stockHoldings={a1:{acctName:'Test Brokerage',positions:["
     +"{symbol:'AGREED',qty:4,totalCost:100,value:120,totalGain:20,totalGainPct:20}]}}");
   file('SA',csv(row('AGREED','Buy','2026-01-05',80,1,'Industrials')));
   file('RB',csv(row('AGREED','Buy','2026-01-05',80,1,'Industrials')));
   const h=w.atFoolConvictionHtml();
-  assert.ok(h.indexOf('held')>=0,'a held position is not flagged');
-  // The account name moved to the badge's tooltip when the rows were
-  // compacted to one line each. It must still be there -- "held" without
-  // saying where is half an answer.
-  assert.ok(h.indexOf('Held in Test Brokerage')>=0,
-    'the account holding it is no longer named anywhere');
+  assert.ok(h.indexOf('FOOL NAMES YOU OWN')>=0,'no owned block');
+  assert.ok(h.indexOf('Test Brokerage')>=0,'the account holding it is not named');
+  // The whole point of folding the two panels together: one name, one place.
+  const hits=(h.match(/>AGREED</g)||[]).length;
+  assert.strictEqual(hits,1,'AGREED appears '+hits+' times on the board');
+  // It is on two services, but it is owned, so the tier that would have shown
+  // it reports nothing left to look at.
+  assert.ok(h.indexOf('ON TWO OR MORE SERVICES</span><span style="font-size:10px;'
+    +'font-family:var(--mono);color:var(--gold)">0<')>=0
+    ||/ON TWO OR MORE SERVICES<\/span><span[^>]*>0</.test(h),
+    'the tier count still includes the name you own');
+  w.eval('state.stockHoldings={}');
+});
+
+t('the owned block totals value and gain across every account',()=>{
+  reset();
+  w.eval("state.stockHoldings={"
+    +"a1:{acctName:'Brokerage A',positions:["
+    +"{symbol:'AGREED',qty:4,totalCost:100,value:120,totalGain:20,totalGainPct:20}]},"
+    +"a2:{acctName:'Brokerage B',positions:["
+    +"{symbol:'AGREED',qty:2,totalCost:50,value:80,totalGain:30,totalGainPct:60},"
+    +"{symbol:'OTHER',qty:1,totalCost:200,value:150,totalGain:-50,totalGainPct:-25}]}}");
+  file('SA',csv(row('AGREED','Buy','2026-01-05',80,1,'Industrials'),
+                row('OTHER','Buy','2026-01-05',70,1,'Industrials')));
+  const h=w.atFoolConvictionHtml();
+  // 120 + 80 + 150 held; gain 20 + 30 - 50 = 0 on cost 350.
+  assert.ok(h.indexOf('$350.00')>=0,'value total wrong or missing');
+  assert.ok(h.indexOf('+$0.00')>=0,'gain total wrong or missing');
+  assert.ok(h.indexOf('Brokerage A')>=0&&h.indexOf('Brokerage B')>=0,
+    'a name held in two accounts must name both');
+  w.eval('state.stockHoldings={}');
+});
+
+t('a sell call on something held is stated before anything unowned',()=>{
+  reset();
+  w.eval("state.stockHoldings={a1:{acctName:'Brokerage A',positions:["
+    +"{symbol:'DROPME',qty:3,totalCost:300,value:200,totalGain:-100,totalGainPct:-33}]}}");
+  // Declared with const further down the file, so it is not in scope yet --
+  // the New Recs row is built inline here instead.
+  w.eval('state.discoveries.unshift('+JSON.stringify({
+    id:98,ticker:'DROPME',source:'motley_fool',ruleset:'fool',status:'watch',
+    action:'SELL',actionSrc:'newrecs',actionDate:'2026-11-10',
+    alertDate:'2026-11-10',services:['SA']})+')');
+  file('SA',csv(row('DROPME','Buy','2022-01-05',70,1,'Industrials')));
+  file('RB',csv(row('KEEPME','Buy','2026-01-05',90,1,'Industrials')));
+  file('HG',csv(row('KEEPME','Buy','2026-01-05',90,1,'Industrials')));
+  const h=w.atFoolConvictionHtml();
+  const iSell=h.indexOf('Fool has called');
+  const iTiers=h.indexOf('ON TWO OR MORE SERVICES');
+  assert.ok(iSell>0,'the sell call is not stated');
+  assert.ok(iSell<iTiers,'a sell on a position you hold must come before new ideas');
   w.eval('state.stockHoldings={}');
 });
 

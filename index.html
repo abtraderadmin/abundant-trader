@@ -11599,11 +11599,12 @@ function wlTodayRender(){
     try{ el.innerHTML=atTodayHtml(5); }
     catch(e){ console.warn('[AT] today panel failed',e); el.innerHTML=''; }
   }
+  // The separate Fool panel is gone: its two owned sections live inside the
+  // conviction board now, and its 315-chip buy list was the same names the
+  // tiers already group. atFoolHtml() stays as the standalone Fool review and
+  // is still covered by tests; nothing renders it beside the board.
   var f=document.getElementById('wl-fool');
-  if(f){
-    try{ f.innerHTML=atFoolHtml(); }
-    catch(e){ console.warn('[AT] fool panel failed',e); f.innerHTML=''; }
-  }
+  if(f)f.innerHTML='';
   // Not nested in the block above: the conviction board has its own container
   // and must not depend on the New Recs panel having one. It also renders from
   // renderDiscoveries, because the watchlist has two render entry points and
@@ -12658,6 +12659,97 @@ function atFoolReview(){
   buyNew.sort(function(a,b){return score(b)-score(a);});
   return{sell:sell, holdAdd:holdAdd, buyNew:buyNew, total:recs.length};
 }
+// ── WHAT YOU ACTUALLY OWN THAT FOOL RATES ───────────────────────────────
+// This used to be its own panel sitting under the conviction board, which put
+// the same 335 names on screen twice: once grouped by agreement, once as a
+// flat list of 315 inert chips headed "buy calls you do not own". Same data,
+// two renderings, neither aware of the other -- so "is that list part of the
+// list above?" was a fair question with an embarrassing answer. It is one
+// section now, and the tiers below it exclude anything held, so no name
+// appears twice on the screen.
+//
+// The rollup is the part that was missing outright: per-position value and
+// gain were shown, but never a total, so "what are my Fool positions worth and
+// am I up or down on them" could not be answered without adding up nineteen
+// rows by hand.
+function atFoolOwnedHtml(){
+  const R=atFoolReview();
+  const rows=R.sell.concat(R.holdAdd);
+  if(!rows.length)return '';
+  const money=function(n){return (n<0?'-$':'$')+fmt(Math.abs(n),2);};
+  const tot=rows.reduce(function(a,x){
+    a.value+=x.value; a.gain+=x.gain; a.cost+=x.cost; return a;
+  },{value:0,gain:0,cost:0});
+  const pct=(tot.cost>0)?(tot.gain/tot.cost*100):null;
+  const svcOf=function(r){
+    return (r.services||[]).map(function(c){
+      return FOOL_SCORECARDS[c]?FOOL_SCORECARDS[c].label:(FOOL_SERVICES[c]||c);
+    }).join(' + ')||'Motley Fool';
+  };
+  const line=function(x,sell){
+    const r=x.rec||x.d||{};
+    const svcs=(r.services||[]);
+    const SHORT={SA:'SA',RB:'RB',HG:'HG',DI:'DI',EV:'EV'};
+    return '<div style="display:flex;gap:8px;align-items:center;padding:3px 0;'
+      +'border-top:1px solid var(--border);font-size:11px;line-height:1.3">'
+      +'<span style="font-weight:800;font-size:12px;width:52px;flex:0 0 52px;color:'
+        +(sell?'var(--red)':'var(--green)')+'">'+x.symbol+'</span>'
+      +'<span style="font-family:var(--mono);width:52px;flex:0 0 52px;font-size:10px;'
+        +'color:var(--fg3)">'+fmt(x.qty,0)+' sh</span>'
+      +'<span style="font-family:var(--mono);width:78px;flex:0 0 78px;font-size:10px">'
+        +money(x.value)+'</span>'
+      +'<span style="font-family:var(--mono);width:82px;flex:0 0 82px;font-size:10px;color:'
+        +(x.gain>=0?'var(--green)':'var(--red)')+'">'
+        +(x.gain>=0?'+':'\u2212')+money(Math.abs(x.gain)).replace('-','')+'</span>'
+      +'<span title="'+svcOf(r)+'" style="font-family:var(--mono);width:74px;flex:0 0 74px;'
+        +'font-size:10px;color:var(--fg2)">'
+        +(svcs.map(function(c){return SHORT[c]||c;}).join(' ')||'\u2014')+'</span>'
+      +'<span style="flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap;'
+        +'text-overflow:ellipsis;font-size:10px;color:var(--fg3)">'
+        +(sell?('<b style="color:var(--red)">'+(r.action||'SELL')+'</b> \u00b7 '):'')
+        +x.positions.map(function(p){return p.acctName;}).join(', ')
+        +(x.harvest&&x.harvest.length
+          ?(' \u00b7 <span style="color:var(--gold)">loss is harvestable</span>'):'')
+        +'</span>'
+      +(r.id!=null
+        ?('<button onclick="oreAnalyzeDiscovery('+r.id+')" title="Chart read for '+x.symbol+'" '
+          +'style="flex:0 0 auto;padding:1px 7px;border-radius:4px;border:1px solid var(--border2);'
+          +'background:transparent;color:var(--fg2);font-size:10px;cursor:pointer">Analyze</button>')
+        :'')
+    +'</div>';
+  };
+  let h='<div style="margin:8px 0 0">'
+    +'<div style="display:flex;align-items:baseline;gap:7px;margin:0 0 1px;flex-wrap:wrap">'
+    +'<span style="font-size:10px;font-weight:800;color:var(--fg);letter-spacing:.03em">'
+    +'\u25cf FOOL NAMES YOU OWN</span>'
+    +'<span style="font-size:10px;font-family:var(--mono);color:var(--gold)">'+rows.length+'</span>'
+    +'<span style="font-size:10px;font-family:var(--mono);color:var(--fg2)">'
+    +money(tot.value)+'</span>'
+    +'<span style="font-size:10px;font-family:var(--mono);font-weight:700;color:'
+    +(tot.gain>=0?'var(--green)':'var(--red)')+'">'
+    +(tot.gain>=0?'+':'\u2212')+money(Math.abs(tot.gain)).replace('-','')
+    +(pct!=null?(' \u00b7 '+(tot.gain>=0?'+':'\u2212')+fmt(Math.abs(pct),1)+'%'):'')+'</span>'
+    +'<span style="font-size:10px;color:var(--fg3)">unrealised, across every account</span>'
+    +'</div>';
+  if(R.sell.length){
+    h+='<div style="font-size:10px;color:var(--red);margin:4px 0 0">'
+      +'Fool has called '+R.sell.length+' of these a sell \u2014 a thesis changed, not a '
+      +'stop. No levels are published, so the timing is yours.</div>'
+      +R.sell.map(function(x){return line(x,true);}).join('');
+  }
+  if(R.holdAdd.length){
+    const cap=10;
+    const head=R.holdAdd.slice(0,cap).map(function(x){return line(x,false);}).join('');
+    h+=head+(R.holdAdd.length>cap
+      ?('<details><summary style="font-size:10px;color:var(--fg3);cursor:pointer;'
+        +'padding:4px 0">+'+(R.holdAdd.length-cap)+' more you own and Fool still rates a buy'
+        +'</summary>'+R.holdAdd.slice(cap).map(function(x){return line(x,false);}).join('')
+        +'</details>')
+      :'');
+  }
+  return h+'</div>';
+}
+
 function atFoolHtml(){
   const R=atFoolReview();
   if(!R.total)return '';
@@ -13163,6 +13255,15 @@ function atFoolConvictionHtml(){
   if(!all.total)return '';
   const held=atFoolHeldMap();
   const SHORT={SA:'SA',RB:'RB',HG:'HG',DI:'DI',EV:'EV'};
+  // Anything held is shown once, in the owned block, with its size and P&L.
+  // Leaving it in the tiers as well is what put the same name on the screen
+  // twice -- grouped by agreement up here, flat chip down there.
+  const unheld=function(list){
+    return list.filter(function(r){return !(held[r.symbol]&&held[r.symbol].length);});
+  };
+  const T1=unheld(C.t1), T2=unheld(C.t2), T3=unheld(C.t3);
+  const heldCount=C.t1.concat(C.t2,C.t3)
+    .filter(function(r){return held[r.symbol]&&held[r.symbol].length;}).length;
   const full=function(c){
     return FOOL_SCORECARDS[c]?FOOL_SCORECARDS[c].label:(FOOL_SERVICES[c]||c);
   };
@@ -13248,7 +13349,8 @@ function atFoolConvictionHtml(){
     +'<summary style="cursor:pointer;font-size:11px;font-weight:800;letter-spacing:.03em;'
     +'color:var(--gold);outline:none">MOTLEY FOOL — WHERE THE SERVICES AGREE '
     +'<span style="font-family:var(--mono);color:var(--fg3);font-weight:600">'
-    +all.t1.length+' on 2+ · '+all.total+' total</span></summary>'
+    +heldCount+' owned · '+T1.length+' on 2+ to look at · '
+    +all.total+' rated</span></summary>'
     +'<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin:7px 0 2px">'
     +'<button onclick="atFoolSetSvc(\'\')" style="font-size:10px;font-weight:700;'
     +'border-radius:11px;padding:2px 8px;cursor:pointer;'
@@ -13274,25 +13376,38 @@ function atFoolConvictionHtml(){
     h+='<div style="font-size:10px;color:var(--gold);margin:4px 0 0">Showing only '
       +full(foolSvcFilter)+' names — service counts stay across all five.</div>';
   }
-  h+=hdr('①','ON TWO OR MORE SERVICES','separate teams, same name',C.t1.length)
-    +(C.t1.length?rows(C.t1,true,8)
+  // The owned block first: a sell call on something you hold is money on the
+  // table today, which outranks any idea you have not bought yet.
+  try{ h+=atFoolOwnedHtml(); }catch(e){ console.warn('[AT] fool owned block',e); }
+  h+='<div style="font-size:10px;color:var(--fg3);margin:10px 0 0">'
+    +'Below: Fool names you do <b>not</b> own, ranked by how many of your services '
+    +'agree. Nothing here repeats what you already hold.</div>';
+  h+=hdr('①','ON TWO OR MORE SERVICES','separate teams, same name',T1.length)
+    +(T1.length?rows(T1,true,8)
       :'<div style="font-size:10px;color:var(--fg3);padding:4px 0">None.</div>');
-  h+=hdr('②','ONE SERVICE, RE-CALLED 2+','one team holding conviction',C.t2.length)
-    +(C.t2.length?rows(C.t2,false,6)
+  h+=hdr('②','ONE SERVICE, RE-CALLED 2+','one team holding conviction',T2.length)
+    +(T2.length?rows(T2,false,6)
       :'<div style="font-size:10px;color:var(--fg3);padding:4px 0">None.</div>');
-  if(C.t3.length){
+  if(T3.length){
     h+='<details style="margin-top:8px"><summary style="font-size:10px;font-weight:700;'
-      +'color:var(--fg3);cursor:pointer">③ Called once, by one service ('+C.t3.length
+      +'color:var(--fg3);cursor:pointer">③ Called once, by one service ('+T3.length
       +') — lowest priority</summary>'
-      +'<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px">'
-      +C.t3.map(function(r){
-        const hh=held[r.symbol]||[];
-        return '<span title="'+r.svcs.map(full).join(' + ')
+      +'<div style="font-size:10px;color:var(--fg3);margin:6px 0 4px">'
+      +'Click any of these to run the chart read on it.</div>'
+      +'<div style="display:flex;gap:4px;flex-wrap:wrap">'
+      // Buttons, not inert text. These were 315 chips that did nothing when
+      // clicked, which is most of what made that list feel like a dead end.
+      +T3.map(function(r){
+        return '<button onclick="oreAnalyzeDiscovery('+r.d.id+')" title="'
+          +r.svcs.map(full).join(' + ')
           +(r.rank!=null?(' · Ranker #'+r.rank):'')
           +(r.fool5y!=null?(' · 5Y '+r.fool5y):'')
-          +(r.sector?(' · '+r.sector):'')+'" style="font-size:10px;'
-          +'border:1px solid var(--border);border-radius:11px;padding:1px 7px;color:'
-          +(hh.length?'var(--green)':'var(--fg3)')+'">'+r.symbol+'</span>';
+          +(r.sector?(' · '+r.sector):'')
+          +' — click to analyze" style="font-size:10px;cursor:pointer;'
+          +'border:1px solid var(--border);border-radius:11px;padding:1px 7px;'
+          +'background:transparent;color:var(--fg3)">'+r.symbol
+          +(r.fool5y!=null?(' <span style="opacity:.65">'+r.fool5y+'</span>'):'')
+          +'</button>';
       }).join('')+'</div></details>';
   }
   h+='</details>';
