@@ -13786,8 +13786,38 @@ async function atRepairHoldingsMirror(){
       if(a&&Array.isArray(a.positions))held+=a.positions.length;
     });
     if(!held)return false;
-    var sig=atSigGet('at_holdings_sig');
-    if(sig&&Object.keys(sig).length)return false;   // already mirrored
+    // Ask the SERVER what it holds, not the local signature map.
+    //
+    // The map only records what THIS device last pushed. The bad push happened
+    // on one device, which cleared its own map; the device holding the
+    // portfolio still had a full map whose hashes matched the current data, so
+    // it saw no changes, pushed nothing, and the repair concluded everything
+    // was mirrored. The rows stayed tombstoned for six days while the one
+    // device that could fix it did nothing, because it was asking the wrong
+    // question. A local cache cannot answer "does the server have this".
+    var live=-1;
+    try{
+      var sb=atSbReady&&atSbReady();
+      if(sb){
+        var r=await sb.from('holdings').select('id',{count:'exact',head:true})
+                .eq('user_id',atUser.id).eq('deleted',false);
+        if(r&&typeof r.count==='number')live=r.count;
+      }
+    }catch(e){ console.warn('[AT] could not count mirrored holdings',e); }
+    if(live<0){
+      // No answer from the server: fall back to the old local-only test rather
+      // than pushing blind.
+      var sig=atSigGet('at_holdings_sig');
+      if(sig&&Object.keys(sig).length)return false;
+    } else if(live>=held){
+      return false;                       // the server already has them
+    } else {
+      // The server is short. The signature map is the thing lying about it, so
+      // clear it: every position then looks new and goes up as live.
+      console.log('[AT] mirror holds '+live+' of '+held
+        +' position(s) \u2014 clearing the push signature so they all go back up');
+      try{ atSigSet('at_holdings_sig',{}); }catch(e){}
+    }
     console.log('[AT] holdings mirror knows nothing about '+held
       +' local position(s) — pushing them');
     var ok=await atPushHoldings();
@@ -15479,17 +15509,64 @@ function woOpps(){
     &&['rejected','entered'].indexOf(String(d.status||''))<0);
   const out=ds.map(d=>{
     const plan=woPlan(d);
-    let prox=null;
-    try{ if(typeof wlProx==='function'){const p=wlProx(d); prox=(p&&p.pct!=null)?p.pct:(typeof p==='number'?p:null);} }catch(e){}
-    if(prox==null&&plan.entry&&plan.price)prox=Math.abs((plan.price-plan.entry)/plan.entry)*100;
-    return{d:d,plan:plan,prox:prox};
+    // One notion of "how far from entry", shared with the watchlist. The old
+    // fallback worked off plan.price, which is woPick(d.price, sc.price) -- the
+    // price recorded AT IMPORT, and on several ideas that value is just the
+    // entry echoed back. So |entry-entry|/entry came out at 0.00%, and four
+    // ideas with no quote at all sorted to the very top reading "at entry".
+    // A manufactured zero is worse than a blank: it is a buy signal made of
+    // missing data.
+    let prox=null, lack=null;
+    try{
+      if(typeof wlProx==='function'){
+        const p=wlProx(d);
+        if(p&&p.pct!=null)prox=p.pct;
+      }
+    }catch(e){}
+    if(prox==null)lack=(plan.entry==null||!(plan.entry>0))?'noentry':'noprice';
+    return{d:d,plan:plan,prox:prox,lack:lack};
   });
+  // "Closest to trigger" is a DISTANCE, so it sorts on the absolute gap.
+  // wlProx returns a signed percentage -- negative when price sits below the
+  // entry -- and sorting the signed value put the furthest-below name first:
+  // the list opened on something 27% away and buried the one 6% away at the
+  // bottom. The fallback branch above already used Math.abs, so the two halves
+  // disagreed with each other.
   out.sort((a,b)=>{
     if(a.prox==null&&b.prox==null)return 0;
     if(a.prox==null)return 1; if(b.prox==null)return -1;
-    return a.prox-b.prox;
+    return Math.abs(a.prox)-Math.abs(b.prox);
   });
   return out;
+}
+
+// ── WHICH ROUTES TO SHOW ────────────────────────────────────────────────
+// Thirty names in one scroll is the problem the watchlist already solved.
+// 'near'  — has an entry, the ten closest to it
+// 'all'   — has an entry, all of them
+// 'noentry' — no entry level, so no distance to sort by and nothing to trigger
+// Plain declaration: a `let` cannot read itself in its own initializer.
+// Restored from settings in woRender, so the choice survives a reload.
+let woView='near';
+const WO_VIEWS=[
+  {k:'near',   label:'Closest 10',    note:'nearest their entry, priced'},
+  {k:'all',    label:'All priced',    note:'same order, no cap'},
+  {k:'noprice',label:'Needs a price', note:'entry is set, no quote to measure against'},
+  {k:'noentry',label:'No entry set',  note:'nothing to trigger on'}
+];
+function woSetView(v){
+  woView=v;
+  try{ state.settings.woView=v; saveState(); }catch(e){}
+  woRender();
+}
+function woVisible(){
+  const all=woOpps();
+  const priced =all.filter(o=>o.prox!=null);
+  const noprice=all.filter(o=>o.lack==='noprice');
+  const noentry=all.filter(o=>o.lack==='noentry');
+  const sets={near:priced.slice(0,10), all:priced, noprice:noprice, noentry:noentry};
+  return{rows:sets[woView]||sets.near, all:all,
+         priced:priced, noprice:noprice, noentry:noentry};
 }
 
 function woLoad(sym,force){
@@ -15655,12 +15732,48 @@ function woTradeRoute(did,exp,strike){
   },120);
 }
 
+// The tab row for the routes panel, with live counts so the choice is informed.
+function woViewTabs(V){
+  const n={near:Math.min(10,V.priced.length), all:V.priced.length,
+           noprice:V.noprice.length, noentry:V.noentry.length};
+  return '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;'
+    +'margin:2px 0 12px;padding-bottom:9px;border-bottom:1px solid var(--border)">'
+    +WO_VIEWS.map(function(v){
+      const on=(woView===v.k);
+      return '<button onclick="woSetView(\''+v.k+'\')" title="'+v.note+'" '
+        +'style="padding:4px 12px;border-radius:14px;font-size:11px;cursor:pointer;'
+        +'border:1px solid '+(on?'var(--blue)':'var(--border)')+';'
+        +'background:'+(on?'var(--s3)':'transparent')+';'
+        +'color:'+(on?'var(--blue)':'var(--fg3)')+';'
+        +(on?'font-weight:700;':'')+'">'+v.label
+        +' <span style="opacity:.75">'+n[v.k]+'</span></button>';
+    }).join('')
+    +'<span style="font-size:10px;color:var(--fg3);margin-left:4px">'
+    +((WO_VIEWS.filter(function(v){return v.k===woView;})[0]||{}).note||'')
+    +'</span>'
+  +'</div>';
+}
+
 function woRender(){
   const el=woPanelEl(); if(!el)return;
-  const opps=woOpps();
+  try{ if(state.settings&&state.settings.woView)woView=state.settings.woView; }catch(e){}
+  const V=woVisible();
+  const opps=V.rows;
   const busy=window._woBusy||{}, errs=window._woErr||{};
   const dd=woDays();
-  if(!opps.length){ el.innerHTML=''; return; }
+  if(!V.all.length){ el.innerHTML=''; return; }
+  if(!opps.length){
+    el.innerHTML=woViewTabs(V)
+      +'<div style="font-size:12px;color:var(--fg3);padding:16px 2px">'
+      +(woView==='noentry'
+        ? 'Every idea has an entry level \u2014 nothing to show here, which is the good case.'
+        : woView==='noprice'
+        ? 'Every idea with an entry has a price \u2014 nothing waiting on a quote.'
+        : 'No idea has both an entry and a price yet. Press Check prices on the watchlist, '
+          +'or look under \u201cNeeds a price\u201d and \u201cNo entry set\u201d.')
+      +'</div>';
+    return;
+  }
   const body=opps.map((o,i)=>{
     const sym=String(o.d.ticker).toUpperCase();
     const rec=woCache()[sym];
@@ -15737,7 +15850,9 @@ function woRender(){
   }).join('');
   el.innerHTML='<div class="trade-form" style="margin-bottom:0">'
     +'<div class="form-hd"><span class="form-title">Option Routes</span>'
-    +'<span class="gov-badge" style="color:var(--blue);border-color:var(--blue)">closest to trigger first</span></div>'
+    +'<span class="gov-badge" style="color:var(--blue);border-color:var(--blue)">'
+      +((WO_VIEWS.filter(function(v){return v.k===woView;})[0]||{}).label||'closest 10').toLowerCase()
+      +'</span></div>'
     +'<div style="padding:10px 14px">'
       +'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11px;color:var(--fg3);margin-bottom:9px">'
         +'<span>Expiries at</span>'
@@ -15749,6 +15864,7 @@ function woRender(){
         +'</select>'
         +'<button class="btn" style="margin-left:auto" onclick="woLoadTop(3)">Price top 3</button>'
       +'</div>'
+      +woViewTabs(V)
       +body
       +'<div style="font-size:10px;color:var(--fg3);line-height:1.6;margin-top:7px">'
         +'One contract. “At target by expiry” is intrinsic value at expiration if the full target is reached, minus what you paid — the floor, with no time value left. It goes negative when the premium costs more than the move is worth, which is the signal that the setup is a stock trade rather than an options one. '
