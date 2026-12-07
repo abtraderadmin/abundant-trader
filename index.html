@@ -2008,6 +2008,10 @@ body::before{
        rendered inside the Decision History roll-up at the foot of a 30,000
        character page, which is the same as not rendering it. -->
   <div id="wl-today" style="margin-top:20px"></div>
+  <!-- A sell call on something you own is money on the table today, so it sits
+       with the ranked panel rather than behind a roll-up. Renders nothing at
+       all when there are no Fool calls. -->
+  <div id="wl-fool" style="margin-top:4px"></div>
   <div class="trade-form" id="ore-watchlist-wrap" style="margin-top:20px">
     <div class="form-hd" style="display:flex;align-items:center;gap:10px">
       <span class="form-title">Watchlist &amp; Opportunity Log</span>
@@ -11548,9 +11552,15 @@ function atTodayHtml(limit){
 // band list so neither can end up nested inside the other's roll-up again.
 function wlTodayRender(){
   var el=document.getElementById('wl-today');
-  if(!el)return;
-  try{ el.innerHTML=atTodayHtml(5); }
-  catch(e){ console.warn('[AT] today panel failed',e); el.innerHTML=''; }
+  if(el){
+    try{ el.innerHTML=atTodayHtml(5); }
+    catch(e){ console.warn('[AT] today panel failed',e); el.innerHTML=''; }
+  }
+  var f=document.getElementById('wl-fool');
+  if(f){
+    try{ f.innerHTML=atFoolHtml(); }
+    catch(e){ console.warn('[AT] fool panel failed',e); f.innerHTML=''; }
+  }
 }
 
 // The bands alone, for the Watching tab of the status list. Takes the rows so
@@ -12484,6 +12494,228 @@ const TICKER_NOISE=new Set(('THE AND FOR NOT BUT ARE WAS WERE HAS HAD HAVE WILL 
 // Seen on real Motley Fool pages, where the loose scan is the fallback.
 'NASDAQ AMEX OTC OTCMKTS BATS CBOE TSX LSE DSP ARR FAQ SEC IRA ROI CAGR TAM ARPU SAAS AI API APP FDA FTC DOJ GDP CPI FOMC ESG SPAC MOAT RISK WHY WHO FOOL ADVISOR BREAKERS NEW REC RECS TERMS USE PRIVACY POLICY HOME MENU LOGIN LOGOUT').split(/\s+/));
 
+// ── FOOL CALLS AGAINST WHAT YOU ACTUALLY HOLD ────────────────────────────
+// A sell call on something you own is not a watchlist idea -- it is money on
+// the table today, and it should not have to be spotted by reading a list of
+// thirty-six tickers and remembering which ones are in which account. Three
+// lists come out: sell, where a call lands on a position; hold or add, where a
+// buy call lands on one; and the buys you do not own yet.
+//
+// Fool publishes no entry, stop or target, so these are theses rather than
+// trade plans and are flagged as long-term. A sell call on a position sitting
+// at a loss in a TAXABLE account is called out separately, because the
+// harvest only works where the account is taxable.
+function atFoolRecs(){
+  return (state.discoveries||[]).filter(function(d){
+    return d&&!d.deleted&&String(d.source||'').indexOf('fool')>=0&&d.action;
+  });
+}
+function atFoolReview(){
+  const recs=atFoolRecs();
+  const held={};
+  const H=state.stockHoldings||{};
+  Object.keys(H).forEach(function(acct){
+    const a=H[acct]; if(!a||!Array.isArray(a.positions))return;
+    a.positions.forEach(function(p){
+      const sym=String(p.symbol||'').toUpperCase(); if(!sym)return;
+      // acctName, not `account:` -- this is a transient display structure and
+      // never reaches a trade record or a name-keyed store, but the structural
+      // guard in import-account-resolution.test.js rightly cannot tell the
+      // difference from a regex. Better to name it accurately than to loosen
+      // a check that exists to stop an importer quietly skipping resolution.
+      (held[sym]=held[sym]||[]).push({
+        acctName:(a.acctName||acct), qty:parseFloat(p.qty)||0,
+        cost:parseFloat(p.totalCost)||0, value:parseFloat(p.value)||0,
+        gain:parseFloat(p.totalGain)||0, gainPct:parseFloat(p.totalGainPct)||0
+      });
+    });
+  });
+  const taxable=function(name){
+    // Only a non-retirement account can harvest a loss. Retirement accounts are
+    // marked in settings; anything flagged tax-deferred is not harvestable.
+    try{
+      const td=(state.settings&&state.settings.accountTaxDeferred)||{};
+      return !td[name];
+    }catch(e){ return true; }
+  };
+  const sell=[],holdAdd=[],buyNew=[];
+  recs.forEach(function(r){
+    const sym=String(r.ticker||'').toUpperCase();
+    const pos=held[sym]||[];
+    const act=String(r.action||'').toUpperCase();
+    const row={rec:r, symbol:sym, positions:pos,
+      qty:pos.reduce(function(n,p){return n+p.qty;},0),
+      cost:pos.reduce(function(n,p){return n+p.cost;},0),
+      value:pos.reduce(function(n,p){return n+p.value;},0),
+      gain:pos.reduce(function(n,p){return n+p.gain;},0)};
+    row.harvest=pos.filter(function(p){return p.gain<0&&taxable(p.acctName);});
+    if((act==='SELL'||act==='REDUCE')&&pos.length)sell.push(row);
+    else if(act==='BUY'&&pos.length)holdAdd.push(row);
+    else if(act==='BUY')buyNew.push(row);
+  });
+  const score=function(x){return (x.rec.fool5y!=null)?x.rec.fool5y:-1;};
+  sell.sort(function(a,b){return Math.abs(b.value)-Math.abs(a.value);});
+  holdAdd.sort(function(a,b){return score(b)-score(a);});
+  buyNew.sort(function(a,b){return score(b)-score(a);});
+  return{sell:sell, holdAdd:holdAdd, buyNew:buyNew, total:recs.length};
+}
+function atFoolHtml(){
+  const R=atFoolReview();
+  if(!R.total)return '';
+  const svc=function(r){
+    return (r.services||[]).map(function(c){return FOOL_SERVICES[c]||c;}).join(' + ')||'Motley Fool';
+  };
+  const money=function(n){return (n<0?'-$':'$')+fmt(Math.abs(n),2);};
+  let h='';
+  if(R.sell.length){
+    h+='<div style="border:1px solid var(--red);border-radius:10px;background:var(--s2);'
+      +'padding:12px 14px;margin-bottom:14px">'
+      +'<div style="font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--red);'
+      +'margin-bottom:3px">SELL CALLS ON WHAT YOU HOLD ('+R.sell.length+')</div>'
+      +'<div style="font-size:11px;color:var(--fg3);margin-bottom:8px">'
+      +'A thesis changed, not a stop. Fool publishes no levels — the timing is yours.</div>'
+      +R.sell.map(function(x){
+        const r=x.rec;
+        return '<div style="padding:8px 0;border-top:1px solid var(--border);font-size:11px;'
+          +'display:flex;gap:11px;flex-wrap:wrap;align-items:center">'
+          +'<span style="font-weight:800;font-size:14px;color:var(--red);min-width:62px">'+x.symbol+'</span>'
+          +'<span style="color:var(--fg2);flex:1 1 180px">'+(r.special||'')+'</span>'
+          +'<span style="font-family:var(--mono)">'+fmt(x.qty,0)+' sh · '+money(x.value)+'</span>'
+          +'<span style="font-family:var(--mono);color:'+(x.gain>=0?'var(--green)':'var(--red)')+'">'
+            +(x.gain>=0?'+':'')+money(x.gain).replace('-','')+'</span>'
+          +'<span style="color:var(--fg3)">'+x.positions.map(function(p){return p.acctName;}).join(', ')+'</span>'
+          +'<span style="flex:1 1 100%;color:var(--fg3);line-height:1.5">'
+            +svc(r)+' called it '+r.action+(r.alertDate?(' on '+r.alertDate):'')
+            +(r.fool5y!=null?(' · Fool 5Y '+r.fool5y):'')
+            +(r.riskType?(' · '+r.riskType):'')
+            +(x.harvest.length?('<br><span style="color:var(--gold)">⚠ Sitting at a loss in '
+              +x.harvest.map(function(p){return p.acctName;}).join(', ')
+              +' — that loss is harvestable against gains this year.</span>'):'')
+          +'</span>'
+        +'</div>';
+      }).join('')
+    +'</div>';
+  }
+  if(R.holdAdd.length){
+    h+='<div style="border:1px solid var(--green);border-radius:10px;background:var(--s2);'
+      +'padding:12px 14px;margin-bottom:14px">'
+      +'<div style="font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--green);'
+      +'margin-bottom:8px">STILL A BUY, AND YOU OWN IT ('+R.holdAdd.length+')</div>'
+      +R.holdAdd.map(function(x){
+        const r=x.rec;
+        return '<div style="padding:7px 0;border-top:1px solid var(--border);font-size:11px;'
+          +'display:flex;gap:11px;flex-wrap:wrap;align-items:center">'
+          +'<span style="font-weight:800;font-size:13px;color:var(--green);min-width:62px">'+x.symbol+'</span>'
+          +'<span style="color:var(--fg2);flex:1 1 150px">'+(r.special||'')+'</span>'
+          +'<span style="font-family:var(--mono)">'+fmt(x.qty,0)+' sh · '+money(x.value)+'</span>'
+          +'<span style="font-family:var(--mono);color:'+(x.gain>=0?'var(--green)':'var(--red)')+'">'
+            +(x.gain>=0?'+':'−')+money(Math.abs(x.gain)).replace('-','')+'</span>'
+          +'<span style="color:var(--fg3)">'+svc(r)
+            +(r.fool5y!=null?(' · 5Y '+r.fool5y):'')+'</span>'
+        +'</div>';
+      }).join('')
+    +'</div>';
+  }
+  if(R.buyNew.length){
+    h+='<div style="font-size:11px;color:var(--fg3);margin-bottom:6px">'
+      +'Buy calls you do not own ('+R.buyNew.length+') — long-term theses, no levels published</div>'
+      +'<div style="display:flex;gap:6px;flex-wrap:wrap">'
+      +R.buyNew.map(function(x){
+        const r=x.rec;
+        return '<span title="'+(r.special||'')+' · '+svc(r)
+          +(r.alertDate?(' · '+r.alertDate):'')+'" '
+          +'style="font-size:11px;border:1px solid var(--border);border-radius:14px;'
+          +'padding:3px 10px;color:var(--fg2)">'+x.symbol
+          +(r.fool5y!=null?(' <span style="color:var(--fg3)">'+r.fool5y+'</span>'):'')+'</span>';
+      }).join('')+'</div>';
+  }
+  return h;
+}
+
+// ── FOOL "NEW RECS" TABLE ────────────────────────────────────────────────
+// fool.com/premium/new-recs has no export, so the way in is a paste of the
+// table. Each row arrives as its own run of lines because the cells are table
+// cells:
+//
+//   expand current row
+//   PAYC
+//   Paycom Software
+//   SELL
+//   SA
+//   80
+//   74
+//   -
+//   11/10/26
+//   Moderate
+//   68
+//   $11.56B
+//
+// Symbol, company, ACTION, service, two superscores, return since the call,
+// rec date, risk type, the Fool 5Y score and market cap. The action is the
+// whole point -- buy, sell, hold or reduce -- and it is what the prose parser
+// could never give, because the prose page carries no sell calls at all.
+const FOOL_SERVICES={SA:'Stock Advisor',RB:'Rule Breakers',HG:'Hidden Gems',
+  TEP:'The Epic Portfolio',DI:'Dividend Investor',EV:'Everlasting Stocks'};
+function oreParseFoolTable(text,service){
+  if(!text)return[];
+  const svc=service||'motley_fool';
+  // Cells may arrive tab-separated or one per line depending on how it is
+  // copied; normalise to one token per line either way.
+  const toks=String(text).replace(/\r/g,'').split(/\t|\n/)
+    .map(x=>x.trim()).filter(x=>x!==''&&x!=='‌');
+  const out=[],seen={};
+  const isSym=t=>/^[A-Z][A-Z.\-]{0,5}$/.test(t);
+  const isAct=t=>/^(BUY|SELL|HOLD|REDUCE)$/i.test(t);
+  for(let i=0;i<toks.length;i++){
+    if(!isSym(toks[i]))continue;
+    // The action sits within a few cells of the symbol, with the company name
+    // in between. Anything further off is not a row.
+    let a=-1;
+    for(let j=i+1;j<Math.min(i+5,toks.length);j++){ if(isAct(toks[j])){a=j;break;} }
+    if(a<0)continue;
+    const sym=toks[i].toUpperCase();
+    const action=toks[a].toUpperCase();
+    const company=toks.slice(i+1,a).join(' ').trim();
+    const rest=toks.slice(a+1,a+9);
+    const svcCode=(rest[0]&&/^[A-Z]{2,4}$/.test(rest[0]))?rest[0]:'';
+    const date=(rest.filter(x=>/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(x))[0])||'';
+    const risk=(rest.filter(x=>/^(Cautious|Moderate|Aggressive)$/i.test(x))[0])||'';
+    const ret =(rest.filter(x=>/^[+\-]\d+(\.\d+)?%$/.test(x))[0])||'';
+    const nums=rest.filter(x=>/^\d{1,2}$/.test(x)).map(Number);
+    // Two superscores then Fool 5Y, in column order.
+    const fool5y=(nums.length>=3)?nums[2]:(nums.length?nums[nums.length-1]:null);
+    // One row per symbol AND action: the same name is often called by two
+    // services on the same day, and that agreement is worth keeping as one row.
+    const key=sym+'|'+action;
+    if(seen[key]){
+      const prev=seen[key];
+      if(svcCode&&prev.services.indexOf(svcCode)<0)prev.services.push(svcCode);
+      prev.headerNote=prev.special+' · '+prev.action+' · '
+        +prev.services.map(c=>FOOL_SERVICES[c]||c).join(' + ');
+      continue;
+    }
+    const rec={
+      ticker:sym, direction:(action==='SELL'?'SHORT':'LONG'), source:svc,
+      action:action, services:svcCode?[svcCode]:[],
+      alertDate:date, riskType:risk, returnSinceRec:ret, fool5y:fool5y,
+      pattern:(risk?risk+' risk':''), special:company,
+      entry:null, stop:null, target1:null, target2:null,
+      target2Momentum:false, indicators:'', earnings:'', entryText:'',
+      headerNote:company+' · '+action+(svcCode?(' · '+(FOOL_SERVICES[svcCode]||svcCode)):''),
+      status:'queued', isDuplicate:false, existingDiscovery:null, addAnyway:false,
+      queueId: Date.now()+'_'+sym+'_'+Math.random().toString(36).slice(2,6),
+      importedAt: new Date().toISOString().slice(0,10),
+      _symbolsOnly:true, _foolTable:true
+    };
+    seen[key]=rec; out.push(rec);
+    // Jump past the cells just consumed. A one-word company name in capitals
+    // looks exactly like a ticker -- KLAC's company cell reads "KLA" -- and
+    // rescanning it produced a second row for a company that does not exist.
+    i=a;
+  }
+  return out;
+}
+
 // ── MOTLEY FOOL ──────────────────────────────────────────────────────────
 // Fool publishes no entry, stop or target -- that is what the 'fool' ruleset
 // above is for -- so the only job here is getting the right symbols out. There
@@ -12741,9 +12973,17 @@ function oreParseAlerts(){
   }
   // A spreadsheet export with a Symbol column is better than symbol-scraping:
   // it can carry entry, stop and targets straight across.
-  if(!parsed.length&&(service==='motley_fool'||/Motley Fool|Rule Breakers|Stock Advisor/i.test(rawText))){
-    parsed=oreParseMotleyFool(rawText,'motley_fool');
-    if(parsed.length)mode='Motley Fool recommendations';
+  if(!parsed.length&&(service==='motley_fool'||/Motley Fool|Rule Breakers|Stock Advisor|expand current row/i.test(rawText))){
+    // The New Recs table carries the BUY/SELL/HOLD call, which the prose pages
+    // never do, so it is tried first.
+    if(/\b(BUY|SELL|HOLD|REDUCE)\b/.test(rawText)){
+      parsed=oreParseFoolTable(rawText,'motley_fool');
+      if(parsed.length)mode='Motley Fool New Recs table';
+    }
+    if(!parsed.length){
+      parsed=oreParseMotleyFool(rawText,'motley_fool');
+      if(parsed.length)mode='Motley Fool recommendations';
+    }
   }
   if(!parsed.length && oreLooksCsv(rawText)){
     parsed=oreParseCsv(rawText,service);
