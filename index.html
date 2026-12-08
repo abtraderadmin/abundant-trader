@@ -13303,6 +13303,58 @@ function oreParseOptionProfessor(text){
 // Required move is normalised per 30 days. Without that, a 3% move in eleven
 // days ranks above a 7% move in seventy-four, which is backwards: the first
 // is 8%/month and the second is 3%/month.
+// ── THE YEAR IN THE PDF IS SOMETIMES WRONG ───────────────────────────────
+// Confirmed by the user: these alerts are for the coming year, and a printed
+// year already in the past is a typo in the document, not a dead trade. Five
+// rows in one week read 2026 where 2027 was meant, including the whole
+// cash-secured-put section.
+//
+// So the year is rolled forward to the first occurrence on or after the
+// alert's own date — never further, and never backwards. The correction is
+// recorded and shown rather than applied quietly: silently rewriting a date
+// a trade is placed from is how a parser earns distrust, and the original
+// stays on the record so the two can be compared.
+function atOptFixYear(expiry,asOf){
+  if(!expiry)return {expiry:expiry,rolled:false};
+  const ref=String(asOf||'').slice(0,10)||new Date().toISOString().slice(0,10);
+  if(expiry>=ref)return {expiry:expiry,rolled:false};
+  const mmdd=expiry.slice(4);
+  let y=+expiry.slice(0,4);
+  const refY=+ref.slice(0,4);
+  // Walk forward a year at a time rather than jumping: Feb 29 only exists in
+  // some years, and a blind +1 would invent a date that is not on the board.
+  for(let i=0;i<6;i++){
+    y++;
+    const cand=y+mmdd;
+    if(cand>=ref&&atIsRealDate(cand))return {expiry:cand,rolled:true,original:expiry};
+  }
+  return {expiry:expiry,rolled:false};
+}
+function atIsRealDate(iso){
+  const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(iso||''); if(!m)return false;
+  const d=new Date(iso+'T00:00:00Z');
+  return d.getUTCFullYear()===+m[1]&&(d.getUTCMonth()+1)===+m[2]&&d.getUTCDate()===+m[3];
+}
+// The alert names a date; the board lists what it lists. Where the exact day
+// is not listed, the nearest one is the trade — but which way it moved has to
+// be visible, because a week either side of an earnings date is a different
+// trade, not a rounding difference.
+function atOptNearestExpiry(target,available){
+  if(!target||!Array.isArray(available)||!available.length)
+    return {expiry:target,snapped:false};
+  if(available.indexOf(target)>=0)return {expiry:target,snapped:false};
+  const t=new Date(target+'T00:00:00Z').getTime();
+  let best=null,bestGap=Infinity;
+  available.forEach(function(d){
+    const gap=Math.abs(new Date(d+'T00:00:00Z').getTime()-t);
+    // A tie goes to the later date: more time is the safer side of a guess.
+    if(gap<bestGap||(gap===bestGap&&d>best)){bestGap=gap;best=d;}
+  });
+  if(!best)return {expiry:target,snapped:false};
+  return {expiry:best,snapped:true,original:target,
+    daysOff:Math.round((new Date(best+'T00:00:00Z')-new Date(target+'T00:00:00Z'))/86400000)};
+}
+
 // Key into the chain map. Strike is normalised so 92.5 and 92.50 are one key.
 function atOptChainKey(sym,exp,strike,type){
   return String(sym||'').toUpperCase()+'|'+String(exp||'')+'|'
@@ -13323,7 +13375,7 @@ function atOptLegFill(c,side){
   return {mark:m,worst:worst,spreadPct:sprPct,oi:(+c.open_interest||+c.oi||0),
     delta:(c.delta!=null?+c.delta:null),iv:(c.implied_volatility!=null?+c.implied_volatility:null)};
 }
-function atOptProfEval(parsed,spot,nowISO,chain){
+function atOptProfEval(parsed,spot,nowISO,chain,expiries){
   if(!parsed)return null;
   const now=new Date((nowISO||new Date().toISOString().slice(0,10))+'T00:00:00Z');
   const dte=function(d){
@@ -13331,16 +13383,33 @@ function atOptProfEval(parsed,spot,nowISO,chain){
     return Math.round((new Date(d+'T00:00:00Z')-now)/86400000);
   };
   const px=function(t){ const v=spot&&spot[t]; return (typeof v==='number'&&v>0)?v:null; };
+  const asOf=parsed.asOf||nowISO;
+  // Correct the year, then move to a listed expiry if that day is not on the
+  // board. Both steps record what they changed.
+  const settle=function(x,notes){
+    let e=x.expiry;
+    const fy=atOptFixYear(e,asOf);
+    if(fy.rolled){ e=fy.expiry; notes.push('printed '+fy.original
+      +'; read as '+e+' (the year in the PDF is a typo)'); }
+    const avail=(expiries&&expiries[String(x.ticker||'').toUpperCase()])||null;
+    if(avail){
+      const sn=atOptNearestExpiry(e,avail);
+      if(sn.snapped){ notes.push(e+' is not listed; nearest board date is '+sn.expiry
+        +' ('+(sn.daysOff>0?'+':'')+sn.daysOff+' days)'); e=sn.expiry; }
+    }
+    return e;
+  };
   const rows=[];
   const add=function(o){ rows.push(o); };
 
   (parsed.level1||[]).forEach(function(x){
-    const sp=px(x.ticker), d=dte(x.expiry), prem=x.debit;
+    const notes=[]; const exp=settle(x,notes);
+    const sp=px(x.ticker), d=dte(exp), prem=x.debit;
     const c=(x.legs||[]).filter(function(l){return l.type==='call';})[0];
     const p=(x.legs||[]).filter(function(l){return l.type==='put';})[0];
-    const flags=[],blocks=[];
+    const flags=notes.slice(),blocks=[];
     if(d==null)blocks.push('no expiry could be read');
-    else if(d<=0)blocks.push('expiry '+x.expiry+' has already passed');
+    else if(d<=0)blocks.push('expiry '+exp+' has already passed');
     else if(d<21)flags.push('inside the 21-day theta floor');
     if(!p)flags.push('calls only — directional, not a volatility play');
     let upBE=null,dnBE=null,near=null,per30=null;
@@ -13353,35 +13422,37 @@ function atOptProfEval(parsed,spot,nowISO,chain){
       if(mv.length)near=Math.min.apply(null,mv);
       if(near!=null&&d>0)per30=near/(d/30);
     } else blocks.push(sp==null?'no price for '+x.ticker:'no premium quoted');
-    add({level:1,ticker:x.ticker,strategy:x.strategy,expiry:x.expiry,dte:d,spot:sp,
+    add({level:1,ticker:x.ticker,strategy:x.strategy,expiry:exp,printedExpiry:x.expiry,dte:d,spot:sp,
       premium:prem,upBE:upBE,dnBE:dnBE,nearMovePct:near,movePer30:per30,
       flags:flags,blocks:blocks,legs:x.legs});
   });
 
   (parsed.level2||[]).forEach(function(x){
-    const sp=px(x.ticker), d=dte(x.expiry), k=(x.legs[0]||{}).strike;
-    const flags=[],blocks=[];
+    const notes=[]; const exp=settle(x,notes);
+    const sp=px(x.ticker), d=dte(exp), k=(x.legs[0]||{}).strike;
+    const flags=notes.slice(),blocks=[];
     if(d==null)blocks.push('no expiry could be read');
-    else if(d<=0)blocks.push('expiry '+x.expiry+' has already passed');
+    else if(d<=0)blocks.push('expiry '+exp+' has already passed');
     const cushion=(sp!=null&&k)?(sp-k)/sp*100:null;
     // Yield on the cash the strike actually ties up, not on the premium --
     // a $147 credit against $18,500 reserved is the number that matters.
     const yld=(k&&x.credit)?x.credit/k*100:null;
     const per30=(yld!=null&&d>0)?yld/(d/30):null;
     if(cushion!=null&&cushion<0)flags.push('already in the money — assignment is live');
-    add({level:2,ticker:x.ticker,strategy:'cash_secured_put',expiry:x.expiry,dte:d,spot:sp,
+    add({level:2,ticker:x.ticker,strategy:'cash_secured_put',expiry:exp,printedExpiry:x.expiry,dte:d,spot:sp,
       strike:k,credit:x.credit,creditUsd:x.creditUsd,cushionPct:cushion,
       yieldPct:yld,yieldPer30:per30,capitalTied:k?k*100:null,
       flags:flags,blocks:blocks,legs:x.legs});
   });
 
   (parsed.level3||[]).forEach(function(x){
-    const sp=px(x.ticker), d=dte(x.expiry);
+    const notes=[]; const exp=settle(x,notes);
+    const sp=px(x.ticker), d=dte(exp);
     const lo=(x.legs||[]).filter(function(l){return l.side==='long';})[0];
     const hi=(x.legs||[]).filter(function(l){return l.side==='short';})[0];
-    const flags=[],blocks=[];
+    const flags=notes.slice(),blocks=[];
     if(d==null)blocks.push('no expiry could be read');
-    else if(d<=0)blocks.push('expiry '+x.expiry+' has already passed');
+    else if(d<=0)blocks.push('expiry '+exp+' has already passed');
     let width=null,maxGain=null,rr=null,be=null,near=null,per30=null,toMax=null;
     if(lo&&hi&&x.debit>0){
       width=hi.strike-lo.strike;
@@ -13405,8 +13476,8 @@ function atOptProfEval(parsed,spot,nowISO,chain){
     // fill, and the two have been far apart in both directions.
     var live=null;
     if(chain&&lo&&hi&&width>0){
-      const L=atOptLegFill(chain[atOptChainKey(x.ticker,x.expiry,lo.strike,'call')],'long');
-      const H=atOptLegFill(chain[atOptChainKey(x.ticker,x.expiry,hi.strike,'call')],'short');
+      const L=atOptLegFill(chain[atOptChainKey(x.ticker,exp,lo.strike,'call')],'long');
+      const H=atOptLegFill(chain[atOptChainKey(x.ticker,exp,hi.strike,'call')],'short');
       if(L&&H){
         const dMark=L.mark-H.mark, dFill=L.worst-H.worst;
         const liq=[];
@@ -13438,7 +13509,7 @@ function atOptProfEval(parsed,spot,nowISO,chain){
       rr=live.rrFill; maxGain=live.maxGainFill; be=live.breakevenFill;
       near=live.moveFill; per30=live.moveFillPer30;
     }
-    add({level:3,ticker:x.ticker,strategy:'bull_call_spread',expiry:x.expiry,dte:d,spot:sp,
+    add({level:3,ticker:x.ticker,strategy:'bull_call_spread',expiry:exp,printedExpiry:x.expiry,dte:d,spot:sp,
       debit:x.debit,risk:(live?live.debitFill*100:x.risk),width:width,
       maxGain:maxGain,rr:rr,breakeven:be,
       nearMovePct:near,movePer30:per30,moveToMaxPct:toMax,live:live,

@@ -126,23 +126,51 @@ t('a strangle breakeven carries the whole premium on BOTH sides',()=>{
   assert.strictEqual(z.dnBE,88,'put breakeven');
 });
 
-t('an expiry already past blocks the row and scores nothing',()=>{
+t('a year printed in the past is a typo, corrected forward',()=>{
+  // The alerts are for the coming year. A printed 2026 on a document dated
+  // December 2026 is a typo in the PDF, not a dead trade.
   const d=find(ev(),'DODO',1);
-  assert.ok(d.blocks.some(b=>/already passed/.test(b)),'not blocked: '+d.blocks);
-  assert.strictEqual(d.score,null,'a dead alert was given a score');
-  // Shown, not hidden: a past expiry is a fact about the alert worth seeing.
-  // Comparing object identity across two separate ev() calls was my error —
-  // they are different objects. Check the row is present by ticker.
-  const E=ev();
-  assert.ok(E.rows.some(r=>r.ticker==='DODO'),'the blocked row was dropped entirely');
-  assert.strictEqual(E.blocked,1);
+  assert.strictEqual(d.expiry,'2027-02-19','not rolled: '+d.expiry);
+  assert.strictEqual(d.printedExpiry,'2026-02-19','the printed date was discarded');
+  assert.ok(d.flags.some(f=>/the year in the PDF is a typo/.test(f)),
+    'the correction was applied silently: '+d.flags);
+  assert.ok(d.score!=null,'a corrected alert still scores nothing');
+  assert.strictEqual(ev().blocked,0);
 });
 
-t('blocked rows sort last, behind everything playable',()=>{
-  const rows=ev().rows;
-  const firstBlocked=rows.findIndex(r=>r.blocks.length);
-  assert.ok(firstBlocked===rows.length-1,
-    'a blocked row sorted above a playable one');
+t('the year rolls to the next occurrence only, never further',()=>{
+  assert.strictEqual(w.atOptFixYear('2026-02-19','2026-12-07').expiry,'2027-02-19');
+  assert.strictEqual(w.atOptFixYear('2024-02-19','2026-12-07').expiry,'2027-02-19',
+    'an older year should still land on the first date after the alert');
+  // Already in the future: leave it alone.
+  const keep=w.atOptFixYear('2027-06-18','2026-12-07');
+  assert.strictEqual(keep.expiry,'2027-06-18');
+  assert.strictEqual(keep.rolled,false);
+  // Feb 29 exists only in a leap year, so walking a year at a time matters.
+  assert.strictEqual(w.atOptFixYear('2024-02-29','2026-12-07').expiry,'2028-02-29',
+    'rolled onto a date that does not exist');
+});
+
+t('an expiry not on the board moves to the nearest listed one',()=>{
+  const avail=['2027-01-15','2027-02-19','2027-03-19'];
+  const near=w.atOptNearestExpiry('2027-02-17',avail);
+  assert.strictEqual(near.expiry,'2027-02-19');
+  assert.strictEqual(near.snapped,true);
+  assert.strictEqual(near.daysOff,2,'the move has to be visible, not silent');
+  // A date that IS listed must not move.
+  assert.strictEqual(w.atOptNearestExpiry('2027-02-19',avail).snapped,false);
+  // A tie goes to the later date: more time is the safer side of a guess.
+  const tie=w.atOptNearestExpiry('2027-02-01',['2027-01-25','2027-02-08']);
+  assert.strictEqual(tie.expiry,'2027-02-08');
+});
+
+t('snapping is reported on the row, with the direction and the gap',()=>{
+  const E=w.atOptProfEval(P(),SPOT,'2026-12-07',null,
+    {ZEBRA:['2027-01-08','2027-02-19']});
+  const z=E.rows.filter(r=>r.ticker==='ZEBRA'&&r.level===1)[0];
+  assert.strictEqual(z.expiry,'2027-01-08','did not snap: '+z.expiry);
+  assert.ok(z.flags.some(f=>/not listed; nearest board date is 2027-01-08 \(-7 days\)/.test(f)),
+    'the snap is not explained: '+z.flags);
 });
 
 t('the required move is normalised per 30 days',()=>{
@@ -247,9 +275,13 @@ t('the panel renders what was imported and nothing before that',()=>{
   const h=w.atOptProfHtml();
   assert.ok(h.indexOf('OPTION PROFESSOR')>=0,'no heading');
   assert.ok(h.indexOf('2026-12-06')>=0,'the alert date is not shown');
-  assert.ok(h.indexOf('5 playable')>=0&&h.indexOf('1 unplayable')>=0,
-    'the playable / unplayable split is not stated');
-  assert.ok(h.indexOf('DODO')>=0,'the unplayable alert is hidden rather than explained');
+  // Nothing is unplayable now that a typo'd year is corrected rather than
+  // blocked, so the header reports all six as playable.
+  assert.ok(h.indexOf('6 playable')>=0,'the playable count is wrong');
+  assert.ok(h.indexOf('unplayable')<0,'nothing should be unplayable here');
+  assert.ok(h.indexOf('DODO')>=0,'the corrected alert is missing from the panel');
+  assert.ok(h.indexOf('the year in the PDF is a typo')>=0,
+    'the panel does not show that a date was corrected');
 });
 
 console.log(fails?('\n'+fails+' failing'):'\nall green');

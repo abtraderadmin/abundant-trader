@@ -50,11 +50,18 @@ T('dates split across lines are read',()=>{
     as(r.expiry===m[t],t+' expiry '+r.expiry+', expected '+m[t]);
   });
 });
-T('expirations already in the past are blocked, not scored',()=>{
-  const past=E.rows.filter(r=>r.blocks.some(b=>/already passed/.test(b)));
-  as(past.length===5,'expected 5 past-dated rows, got '+past.length+
-    ' ('+past.map(r=>r.ticker+' '+r.expiry)+')');
-  as(past.every(r=>r.score==null),'a past-dated alert was given a score');
+T('a year printed in the past is corrected forward and the change is shown',()=>{
+  // Confirmed by the user: these are 2027 alerts and a 2026 year is a typo.
+  const rolled=E.rows.filter(r=>r.flags.some(f=>/the year in the PDF is a typo/.test(f)));
+  as(rolled.length===5,'expected 5 corrected rows, got '+rolled.length+
+    ' ('+rolled.map(r=>r.ticker)+')');
+  as(rolled.every(r=>r.expiry.slice(0,4)==='2027'),
+    'a corrected row is not in 2027: '+rolled.map(r=>r.ticker+' '+r.expiry));
+  as(rolled.every(r=>r.score!=null),'a corrected alert is still scoring nothing');
+  as(E.blocked===0,'still blocking '+E.blocked+' rows');
+  // The printed value stays on the record so the two can be compared.
+  as(rolled.every(r=>r.printedExpiry&&r.printedExpiry.slice(0,4)==='2026'),
+    'the original printed date was discarded');
 });
 T('his max-gain arithmetic is checked, and it holds',()=>{
   const l3=E.rows.filter(r=>r.level===3);
