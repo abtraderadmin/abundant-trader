@@ -1006,6 +1006,9 @@ body::before{
   <div class="subtabs navgroup" data-group="stock"></div>
   <div class="goals-ribbon" id="goalsRibbon3"></div>
   <div class="stats-row" id="statsRow3"></div>
+  <!-- The week's Option Professor alert, ranked. Above the entry form because
+       it is what decides what gets entered. -->
+  <div id="optprof-panel"></div>
 
   <div class="section-hd">
     <div class="section-title" style="color:var(--purple)">New Options Trade</div>
@@ -3642,6 +3645,7 @@ function setODir(d){
   recalcO();
 }
 function recalcO(){
+  try{ renderOptProf(); }catch(e){}
   const gv=n=>parseFloat(document.getElementById(n)?.value)||0;
   const gs=n=>document.getElementById(n)?.value||'';
 
@@ -13154,6 +13158,387 @@ function oreParseFoolScorecard(text,svcCode){
   });
 }
 
+// ── OPTION PROFESSOR WEEKLY ALERT ───────────────────────────
+// A PDF of three tables: Level 1 short-term strangles, Level 2 cash-secured
+// puts, Level 3 bull call debit spreads. Built against the real document, not
+// a description of it.
+//
+// The PDF wraps every table row, so a single logical row arrives as two or
+// three physical lines with the ticker sometimes trailing on its own after
+// the last leg, and the expiry split as "Mar" / "19, 2027". The first draft
+// closed each row as soon as it looked complete, which left that orphan
+// ticker line to open the next row -- and every ticker shifted down one, so
+// one company silently carried another company's strikes. It parsed, it
+// looked like real data, and it would have been traded. Rows now close when
+// the NEXT one starts.
+
+// Draft of oreParseOptionProfessor, iterated against the real alert text.
+const NOT_TICKER=new Set(['LONG','SHORT','CALL','PUT','CALLS','PUTS','ONLY','STRANGLE',
+ 'SPREAD','BULL','BEAR','DEBIT','CREDIT','CASH','SECURED','WRITING','BUY','SELL','RISK',
+ 'MAX','GAIN','NOTES','TICKER','STRATEGY','EXP','STRIKE','STRIKES','APPROX','COSTS','STOCK',
+ 'SECTOR','LEVEL','JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC',
+ 'THE','AND','INC','CORP','COS','CO','A','I','US','ETF','BULK','TERM','PLAYS','BIG',
+ 'POTENTIALS','LIMITED','IMMEDIATE','INCOME','VOLATILITY','PLUS','GENERAL','AMONG','SELL']);
+const MONTHS={JAN:1,FEB:2,MAR:3,APR:4,MAY:5,JUN:6,JUL:7,AUG:8,SEP:9,OCT:10,NOV:11,DEC:12};
+// Company names with no ticker printed anywhere in their row.
+const NAME_TO_TICKER={'HECLA':'HL'};
+
+// The PDF wraps every table row, so "Jan 15," lands on one line and "2027"
+// on the next with half the row in between. Match the month and day, then
+// take the first four-digit year anywhere in the joined block.
+// The PDF wraps every table row, so one date can arrive as "Jan 15," + "2027"
+// on separate lines, and another as "Mar" + "19, 2027" -- month, day and year
+// all split. Find the month, then the first "DD, YYYY" or bare day and year
+// after it.
+function parseDateish(b){
+  b=String(b);
+  const m=b.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\b/i);
+  if(!m)return null;
+  const mo=MONTHS[m[1].toUpperCase()]; if(!mo)return null;
+  const rest=b.slice(m.index+m[0].length);
+  let dd=null,yy=null;
+  const both=rest.match(/\b(\d{1,2})\s*,\s*(20\d{2})\b/);
+  if(both){dd=+both[1];yy=both[2];}
+  else{
+    const d1=rest.match(/\b(\d{1,2})\s*,/);           // day, then a year later
+    const y1=rest.match(/\b(20\d{2})\b/);
+    if(d1&&y1){dd=+d1[1];yy=y1[1];}
+  }
+  if(!dd||!yy||dd<1||dd>31)return null;
+  return yy+'-'+String(mo).padStart(2,'0')+'-'+String(dd).padStart(2,'0');
+}
+
+function pickTicker(block){
+  const words=block.replace(/[^A-Za-z. ]/g,' ').split(/\s+/).filter(Boolean);
+  // Two to five letters: a lone capital is almost always a fragment of a
+  // sector phrase ("Technology, E Commerce") and picking it gave Amazon the
+  // ticker "E".
+  const caps=words.filter(w=>/^[A-Z]{2,5}$/.test(w)&&!NOT_TICKER.has(w));
+  if(caps.length)return caps[caps.length-1];
+  const up=block.toUpperCase();
+  for(const k of Object.keys(NAME_TO_TICKER)) if(up.includes(k))return NAME_TO_TICKER[k];
+  return '';
+}
+function oreParseOptionProfessor(text){
+  if(!text||!/Option\s*Professor|Options Alerts|Short Term Strangles/i.test(text))return null;
+  const lines=String(text).replace(/\r/g,'').split('\n').map(l=>l.trim()).filter(Boolean);
+  const out={asOf:'',level1:[],level2:[],level3:[],warnings:[]};
+  const d=parseDateish(lines.slice(0,6).join(' ')); if(d)out.asOf=d;
+
+  let sec=0;
+  let buf=[];
+  const flush=()=>{
+    if(!buf.length)return;
+    const block=buf.join(' ');
+    buf=[];
+    const exp=parseDateish(block);
+    const cost=block.match(/(\d+\.\d{2})\s*\(\$([\d,]+)\)/);
+    const callM=block.match(/Long\s+([\d.]+)\s*Call/i);
+    const putM=block.match(/Long\s+([\d.]+)\s*Put/i);
+    const shortPut=block.match(/Short\s+([\d.]+)\s*Put/i);
+    const buyC=block.match(/Buy\s+(?:Call\s+)?([\d.]+)(?:\s*Call)?/i);
+    const sellC=block.match(/Sell\s+(?:Call\s+)?([\d.]+)(?:\s*Call)?/i);
+    const debit=block.match(/Deb[it]*:?\s*([\d.]+)\s*\(\$([\d,]+)\)/i);
+    const maxG=block.match(/Max\s*Gain:?\s*\$?([\d,]+)/i);
+    const tk=pickTicker(block);
+    if(sec===1&&(callM||putM)){
+      const legs=[];
+      if(callM)legs.push({side:'long',type:'call',strike:+callM[1]});
+      if(putM)legs.push({side:'long',type:'put',strike:+putM[1]});
+      out.level1.push({level:1,ticker:tk,
+        strategy:(callM&&putM)?'strangle':(callM?'long_call':'long_put'),
+        expiry:exp,legs,
+        debit:cost?+cost[1]:null, risk:cost?+cost[2].replace(/,/g,''):null, raw:block});
+    } else if(sec===2&&shortPut){
+      out.level2.push({level:2,ticker:tk,strategy:'cash_secured_put',expiry:exp,
+        legs:[{side:'short',type:'put',strike:+shortPut[1]}],
+        credit:cost?+cost[1]:null, creditUsd:cost?+cost[2].replace(/,/g,''):null, raw:block});
+    } else if(sec===3&&buyC&&sellC&&debit){
+      out.level3.push({level:3,ticker:tk,strategy:'bull_call_spread',expiry:exp,
+        legs:[{side:'long',type:'call',strike:+buyC[1]},
+              {side:'short',type:'call',strike:+sellC[1]}],
+        debit:+debit[1], risk:+debit[2].replace(/,/g,''),
+        quotedMaxGain:maxG?+maxG[1].replace(/,/g,''):null, raw:block});
+    }
+  };
+  for(const l of lines){
+    if(/^Level\s*1\b/i.test(l)){flush();sec=1;continue;}
+    if(/^Level\s*2\b/i.test(l)){flush();sec=2;continue;}
+    if(/^Level\s*3\b/i.test(l)){flush();sec=3;continue;}
+    if(/^(Notes|General Notes|Among the possible|Bonus|Caution|Disclaimer)/i.test(l)){
+      flush(); if(/^(Bonus|Caution|Disclaimer)/i.test(l))sec=0; continue;}
+    if(/^Ticker\s+Strategy/i.test(l))continue;
+    if(!sec)continue;
+    // Flush when the NEXT row starts, not when this one looks complete. A row
+    // can trail an orphan line carrying only the ticker ("MP" alone, after the
+    // put leg), and closing the row early left that orphan to open the next
+    // buffer -- which shifted every ticker down one row and silently gave one
+    // company another company's strikes. That reads as real data, which makes
+    // it the worst possible failure for something a trade is placed from.
+    const startsRow=(sec===3)
+      ? /\b(Bull|Bulk)\s+Call\b/i.test(l)
+      : /\b(Strangle|Calls Only|Cash Secured)\b/i.test(l);
+    const have=buf.join(' ');
+    const complete=/\(\$[\d,]+\)/.test(have)||/Max\s*Gain/i.test(have);
+    if(startsRow&&complete)flush();
+    buf.push(l);
+  }
+  flush();
+  return out;
+}
+
+// ── EVALUATING WHAT HE SUGGESTED ─────────────────────────────────────────
+// The question is not "what did he say" but "does the structure he suggested
+// still work, and would a different one work better". Three gates, all from
+// doc 25 and the options criteria, none invented here:
+//
+//   §5 breakeven   a plan that cannot win when the direction is right is not
+//                  a plan. For a strangle each side has its own breakeven and
+//                  BOTH carry the whole premium, because the losing leg is
+//                  not refunded.
+//   §3 theta floor inside 21 days theta accelerates and gamma risk rises.
+//   liquidity      open interest under 200, or a bid/ask wider than 15% of
+//                  mark, means the quoted price is not a price you can get.
+//
+// Required move is normalised per 30 days. Without that, a 3% move in eleven
+// days ranks above a 7% move in seventy-four, which is backwards: the first
+// is 8%/month and the second is 3%/month.
+// Key into the chain map. Strike is normalised so 92.5 and 92.50 are one key.
+function atOptChainKey(sym,exp,strike,type){
+  return String(sym||'').toUpperCase()+'|'+String(exp||'')+'|'
+    +Number(strike).toFixed(2)+'|'+String(type||'').toLowerCase();
+}
+// What a leg actually costs to put on, as opposed to what the alert says it
+// costs. Buying lifts the ask and selling hits the bid, and on a thin contract
+// that gap is most of the edge: a short leg quoted 0.20 bid against 0.60 ask
+// raises twenty dollars, not sixty, and a spread built on the mark is a
+// spread you cannot fill.
+function atOptLegFill(c,side){
+  if(!c)return null;
+  const bid=+c.bid,ask=+c.ask,mark=+c.mark;
+  const m=isFinite(mark)&&mark>0?mark:((isFinite(bid)&&isFinite(ask))?(bid+ask)/2:null);
+  if(m==null)return null;
+  const worst=(side==='long')?(isFinite(ask)?ask:m):(isFinite(bid)?bid:m);
+  const sprPct=(isFinite(bid)&&isFinite(ask)&&m>0)?((ask-bid)/m*100):null;
+  return {mark:m,worst:worst,spreadPct:sprPct,oi:(+c.open_interest||+c.oi||0),
+    delta:(c.delta!=null?+c.delta:null),iv:(c.implied_volatility!=null?+c.implied_volatility:null)};
+}
+function atOptProfEval(parsed,spot,nowISO,chain){
+  if(!parsed)return null;
+  const now=new Date((nowISO||new Date().toISOString().slice(0,10))+'T00:00:00Z');
+  const dte=function(d){
+    if(!d)return null;
+    return Math.round((new Date(d+'T00:00:00Z')-now)/86400000);
+  };
+  const px=function(t){ const v=spot&&spot[t]; return (typeof v==='number'&&v>0)?v:null; };
+  const rows=[];
+  const add=function(o){ rows.push(o); };
+
+  (parsed.level1||[]).forEach(function(x){
+    const sp=px(x.ticker), d=dte(x.expiry), prem=x.debit;
+    const c=(x.legs||[]).filter(function(l){return l.type==='call';})[0];
+    const p=(x.legs||[]).filter(function(l){return l.type==='put';})[0];
+    const flags=[],blocks=[];
+    if(d==null)blocks.push('no expiry could be read');
+    else if(d<=0)blocks.push('expiry '+x.expiry+' has already passed');
+    else if(d<21)flags.push('inside the 21-day theta floor');
+    if(!p)flags.push('calls only — directional, not a volatility play');
+    let upBE=null,dnBE=null,near=null,per30=null;
+    if(sp!=null&&prem>0){
+      if(c)upBE=c.strike+prem;
+      if(p)dnBE=p.strike-prem;
+      const mv=[];
+      if(upBE!=null)mv.push((upBE-sp)/sp*100);
+      if(dnBE!=null)mv.push((sp-dnBE)/sp*100);
+      if(mv.length)near=Math.min.apply(null,mv);
+      if(near!=null&&d>0)per30=near/(d/30);
+    } else blocks.push(sp==null?'no price for '+x.ticker:'no premium quoted');
+    add({level:1,ticker:x.ticker,strategy:x.strategy,expiry:x.expiry,dte:d,spot:sp,
+      premium:prem,upBE:upBE,dnBE:dnBE,nearMovePct:near,movePer30:per30,
+      flags:flags,blocks:blocks,legs:x.legs});
+  });
+
+  (parsed.level2||[]).forEach(function(x){
+    const sp=px(x.ticker), d=dte(x.expiry), k=(x.legs[0]||{}).strike;
+    const flags=[],blocks=[];
+    if(d==null)blocks.push('no expiry could be read');
+    else if(d<=0)blocks.push('expiry '+x.expiry+' has already passed');
+    const cushion=(sp!=null&&k)?(sp-k)/sp*100:null;
+    // Yield on the cash the strike actually ties up, not on the premium --
+    // a $147 credit against $18,500 reserved is the number that matters.
+    const yld=(k&&x.credit)?x.credit/k*100:null;
+    const per30=(yld!=null&&d>0)?yld/(d/30):null;
+    if(cushion!=null&&cushion<0)flags.push('already in the money — assignment is live');
+    add({level:2,ticker:x.ticker,strategy:'cash_secured_put',expiry:x.expiry,dte:d,spot:sp,
+      strike:k,credit:x.credit,creditUsd:x.creditUsd,cushionPct:cushion,
+      yieldPct:yld,yieldPer30:per30,capitalTied:k?k*100:null,
+      flags:flags,blocks:blocks,legs:x.legs});
+  });
+
+  (parsed.level3||[]).forEach(function(x){
+    const sp=px(x.ticker), d=dte(x.expiry);
+    const lo=(x.legs||[]).filter(function(l){return l.side==='long';})[0];
+    const hi=(x.legs||[]).filter(function(l){return l.side==='short';})[0];
+    const flags=[],blocks=[];
+    if(d==null)blocks.push('no expiry could be read');
+    else if(d<=0)blocks.push('expiry '+x.expiry+' has already passed');
+    let width=null,maxGain=null,rr=null,be=null,near=null,per30=null,toMax=null;
+    if(lo&&hi&&x.debit>0){
+      width=hi.strike-lo.strike;
+      maxGain=(width-x.debit)*100;
+      rr=maxGain/(x.debit*100);
+      be=lo.strike+x.debit;
+      if(sp!=null){
+        near=(be-sp)/sp*100;
+        toMax=(hi.strike-sp)/sp*100;
+        if(d>0)per30=near/(d/30);
+      }
+      // His own arithmetic, checked. It has been right every time so far,
+      // which is worth knowing; a mismatch would mean one of the two numbers
+      // on the page is wrong and the trade cannot be sized from it.
+      if(x.quotedMaxGain!=null&&Math.abs(x.quotedMaxGain-maxGain)>1)
+        flags.push('his max gain says $'+x.quotedMaxGain+', the strikes and debit give $'
+          +maxGain.toFixed(0));
+    } else blocks.push('could not read both legs and a debit');
+    // Where the real chain is on hand, re-price the whole thing from it. The
+    // alert's debit is a week old and quoted at the mark; what matters is the
+    // fill, and the two have been far apart in both directions.
+    var live=null;
+    if(chain&&lo&&hi&&width>0){
+      const L=atOptLegFill(chain[atOptChainKey(x.ticker,x.expiry,lo.strike,'call')],'long');
+      const H=atOptLegFill(chain[atOptChainKey(x.ticker,x.expiry,hi.strike,'call')],'short');
+      if(L&&H){
+        const dMark=L.mark-H.mark, dFill=L.worst-H.worst;
+        const liq=[];
+        if(L.oi<200)liq.push('long leg open interest '+L.oi);
+        if(H.oi<200)liq.push('short leg open interest '+H.oi);
+        if(L.spreadPct!=null&&L.spreadPct>15)liq.push('long leg bid/ask '+L.spreadPct.toFixed(0)+'% of mark');
+        if(H.spreadPct!=null&&H.spreadPct>15)liq.push('short leg bid/ask '+H.spreadPct.toFixed(0)+'% of mark');
+        if(L.delta!=null&&(L.delta<0.55||L.delta>0.70))
+          liq.push('long leg delta '+L.delta.toFixed(2)+' (band is 0.55\u20130.70)');
+        live={debitMark:dMark,debitFill:dFill,
+          maxGainFill:(width-dFill)*100, rrFill:(width-dFill)/dFill,
+          breakevenFill:lo.strike+dFill,
+          moveFill:(sp!=null)?((lo.strike+dFill-sp)/sp*100):null,
+          longOI:L.oi,shortOI:H.oi,longSpreadPct:L.spreadPct,shortSpreadPct:H.spreadPct,
+          longDelta:L.delta,longIV:L.iv,liquidity:liq,
+          // A long call alone, for the comparison the alert never makes. The
+          // spread wins below this price and loses above it.
+          callCost:L.worst, callBreakeven:lo.strike+L.worst,
+          callWinsAbove:lo.strike+L.worst+(width-dFill)};
+        live.moveFillPer30=(live.moveFill!=null&&d>0)?live.moveFill/(d/30):null;
+        liq.forEach(function(t){flags.push(t);});
+        if(Math.abs(dFill-x.debit)>=0.5)
+          flags.push('alert quotes $'+x.debit.toFixed(2)+'; the chain fills at $'
+            +dFill.toFixed(2));
+      }
+    }
+    // Once the chain has spoken, it is the number that counts.
+    if(live){
+      rr=live.rrFill; maxGain=live.maxGainFill; be=live.breakevenFill;
+      near=live.moveFill; per30=live.moveFillPer30;
+    }
+    add({level:3,ticker:x.ticker,strategy:'bull_call_spread',expiry:x.expiry,dte:d,spot:sp,
+      debit:x.debit,risk:(live?live.debitFill*100:x.risk),width:width,
+      maxGain:maxGain,rr:rr,breakeven:be,
+      nearMovePct:near,movePer30:per30,moveToMaxPct:toMax,live:live,
+      flags:flags,blocks:blocks,legs:x.legs});
+  });
+
+  // One ranking across all three levels, because "which do I look at first"
+  // does not respect his section headings. A blocked row scores nothing and
+  // sorts last rather than being hidden: a past expiry is a fact about the
+  // alert worth seeing, not a row to quietly drop.
+  rows.forEach(function(r){
+    if(r.blocks.length){ r.score=null; return; }
+    let sc=100;
+    const mv=(r.level===2)?null:r.movePer30;
+    if(mv!=null)sc-=Math.min(100,mv*4);
+    else if(r.level!==2)sc-=40;
+    if(r.level===2&&r.yieldPer30!=null)sc=40+Math.min(40,r.yieldPer30*25)
+      +Math.min(20,(r.cushionPct||0)/2);
+    if(r.rr!=null)sc+=Math.min(32,r.rr*8);
+    if(r.flags.length)sc-=12*r.flags.length;
+    r.score=Math.max(0,Math.round(sc));
+  });
+  rows.sort(function(a,b){
+    if((a.score==null)!==(b.score==null))return a.score==null?1:-1;
+    if(a.score==null)return String(a.ticker).localeCompare(String(b.ticker));
+    return b.score-a.score;
+  });
+  return {asOf:parsed.asOf,rows:rows,
+    blocked:rows.filter(function(r){return r.blocks.length;}).length};
+}
+
+function atOptProfHtml(){
+  const E=state.optProf;
+  if(!E||!E.rows||!E.rows.length)return '';
+  const pct=function(v,dp){return v==null?'—':((v>=0?'':'')+fmt(v,dp==null?1:dp)+'%');};
+  const chip=function(t,c){return '<span style="font-size:9px;padding:1px 6px;border-radius:9px;'
+    +'border:1px solid '+c+';color:'+c+'">'+t+'</span>';};
+  const live=E.rows.filter(function(r){return !r.blocks.length;});
+  const dead=E.rows.filter(function(r){return r.blocks.length;});
+  const row=function(r){
+    const L=r.live;
+    const bits=[];
+    if(r.level===2){
+      bits.push('short '+r.strike+' put');
+      if(r.cushionPct!=null)bits.push(pct(r.cushionPct)+' below spot');
+      if(r.yieldPer30!=null)bits.push(fmt(r.yieldPer30,2)+'%/mo on $'
+        +fmt(r.capitalTied,0)+' tied up');
+    } else {
+      bits.push((r.legs||[]).map(function(l){
+        return (l.side==='short'?'-':'+')+l.strike+l.type[0].toUpperCase();}).join(' / '));
+      if(r.movePer30!=null)bits.push('needs '+pct(r.movePer30)+'/mo');
+      if(r.rr!=null)bits.push('R:R '+fmt(r.rr,2)+':1');
+    }
+    return '<div style="display:flex;gap:8px;align-items:baseline;padding:4px 0;'
+      +'border-top:1px solid var(--border);font-size:11px;flex-wrap:wrap">'
+      +'<span style="font-family:var(--mono);font-size:10px;color:var(--gold);width:28px;'
+        +'flex:0 0 28px">'+(r.score==null?'—':r.score)+'</span>'
+      +'<span style="font-weight:800;font-size:12px;width:52px;flex:0 0 52px">'+r.ticker+'</span>'
+      +'<span style="color:var(--fg3);width:62px;flex:0 0 62px;font-size:10px">L'+r.level
+        +' '+String(r.strategy).replace(/_/g,' ').replace('bull call spread','spread')
+        .replace('cash secured put','CSP')+'</span>'
+      +'<span style="font-family:var(--mono);font-size:10px;color:var(--fg3);width:84px;'
+        +'flex:0 0 84px">'+(r.expiry||'—')+'</span>'
+      +'<span style="flex:1 1 220px;color:var(--fg2);font-size:10px">'+bits.join(' · ')+'</span>'
+      +(L&&Math.abs(L.debitFill-r.debit)>=0.5
+        ? chip('alert $'+fmt(r.debit,2)+' → fills $'+fmt(L.debitFill,2),'var(--gold)'):'')
+      +(L&&L.callWinsAbove!=null
+        ? chip('long call beats it above $'+fmt(L.callWinsAbove,2),'var(--fg3)'):'')
+      +(r.flags.length?('<span style="flex:1 1 100%;color:var(--gold);font-size:10px">'
+        +r.flags.join(' · ')+'</span>'):'')
+      +(r.blocks.length?('<span style="flex:1 1 100%;color:var(--red);font-size:10px">'
+        +r.blocks.join(' · ')+'</span>'):'')
+    +'</div>';
+  };
+  let h='<details open style="border:1px solid var(--purple);border-radius:9px;'
+    +'background:var(--s2);padding:8px 11px;margin:0 0 14px">'
+    +'<summary style="cursor:pointer;font-size:11px;font-weight:800;letter-spacing:.03em;'
+    +'color:var(--purple)">OPTION PROFESSOR — '+(E.asOf||'latest')
+    +' <span style="font-family:var(--mono);color:var(--fg3);font-weight:600">'
+    +live.length+' playable'+(dead.length?(' · '+dead.length+' unplayable'):'')
+    +'</span></summary>'
+    +'<div style="font-size:10px;color:var(--fg3);line-height:1.5;margin:6px 0 2px">'
+    +'Ranked by the move required per 30 days to the nearest breakeven, so a small move '
+    +'in a fortnight does not outrank a bigger one with months to run. Spreads are '
+    +'re-priced from the chain where it is on hand: buying lifts the ask and selling '
+    +'hits the bid, and on a thin contract that gap is most of the edge.</div>'
+    +live.map(row).join('');
+  if(dead.length){
+    h+='<details style="margin-top:8px"><summary style="font-size:10px;font-weight:700;'
+      +'color:var(--red);cursor:pointer">'+dead.length+' cannot be played as printed</summary>'
+      +dead.map(row).join('')+'</details>';
+  }
+  return h+'</details>';
+}
+function renderOptProf(){
+  const el=document.getElementById('optprof-panel'); if(!el)return;
+  try{ el.innerHTML=atOptProfHtml(); }
+  catch(e){ console.warn('[AT] option professor panel',e); el.innerHTML=''; }
+}
+
 // ── THE RANKER EXPORT ────────────────────────────────────────────────────
 // fool.com/premium/rankings exports the whole ranked universe in one file --
 // 341 names with a single global rank and both superscores -- which is a
@@ -13965,6 +14350,44 @@ function oreParseAlerts(){
     // These lines are about ideas already being carried, so they are applied
     // to the watchlist rather than thrown away with the rest of the note.
     try{ oreApplySetupUpdates(state.oreLastUpdates); }catch(e){}
+  }
+  // The Option Professor weekly alert. It carries its own structures and
+  // levels, so it does not go near the stock analyze queue.
+  if(!parsed.length&&(service==='trading_indicators'
+      ||/Short Term Strangles|Option Professor/i.test(rawText))){
+    const P=oreParseOptionProfessor(rawText);
+    if(P&&(P.level1.length||P.level2.length||P.level3.length)){
+      const spot={};
+      (state.discoveries||[]).forEach(function(d){
+        const t=String(d.ticker||'').toUpperCase();
+        const v=(d.livePrice!=null?d.livePrice:d.price);
+        if(t&&v>0&&spot[t]==null)spot[t]=+v;
+      });
+      Object.keys(state.stockHoldings||{}).forEach(function(a){
+        ((state.stockHoldings[a]||{}).positions||[]).forEach(function(p){
+          const t=String(p.symbol||'').toUpperCase();
+          if(t&&p.qty>0&&p.value>0&&spot[t]==null)spot[t]=p.value/p.qty;
+        });
+      });
+      state.optProf=atOptProfEval(P,spot,new Date().toISOString().slice(0,10),
+        state.optChain||null);
+      saveState();
+      const n=P.level1.length+P.level2.length+P.level3.length;
+      const bad=state.optProf.blocked;
+      statusEl.textContent='\u2713 Option Professor '+(P.asOf||'')+': '+n+' alerts \u2014 '
+        +(n-bad)+' playable'+(bad?(', '+bad+' with an expiry already past'):'')
+        +'. Ranked on the Options screen.';
+      if(queueWrap)queueWrap.hidden=true;
+      try{ renderOptProf(); }catch(e){}
+      toast('Option Professor: '+n+' alerts ranked'
+        +(bad?(' \u00b7 '+bad+' unplayable as printed'):''),bad?'warn':'ok',9000);
+      return;
+    }
+    if(service==='trading_indicators'){
+      statusEl.textContent='\u26a0 That does not look like an Option Professor alert \u2014 '
+        +'it needs the Level 1/2/3 tables.';
+      return;
+    }
   }
   // The Ranker export. Tried before the scorecard branch because both carry a
   // Symbol column and only this one carries the superscores.
@@ -19013,6 +19436,9 @@ function evalRender(){
     if(changed)saveState();
   })();
   renderAll();recalcF();recalcS();recalcO();
+  // The alert panel renders from saved state, so it has to come back on load
+  // and not only at the moment of import.
+  try{ renderOptProf(); }catch(e){}
   // The analyzer's source picker, so a ticker typed in on a fresh load has
   // somewhere to say where it came from rather than defaulting silently.
   try{ oreSourceOptions(); }catch(e){}
