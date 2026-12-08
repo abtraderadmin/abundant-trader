@@ -288,5 +288,96 @@ t('the preset ranges resolve to sane inclusive bounds',()=>{
   assert.strictEqual(w.atPerfPeriod('all'),null,'all time should not filter');
 });
 
+console.log('— every module on one screen, and logging adherence');
+
+t('a combined month shows where its money came from',()=>{
+  resetFilter();
+  seed([
+    trade(400,{module:'stock',date:'2026-12-03'}),
+    trade(500,{module:'spy_day',date:'2026-12-01'}),
+    trade(-120,{module:'options',date:'2026-12-02'})
+  ]);
+  const txt=screenText();
+  // One screen, no module picking: the month bar plus the split beneath it.
+  assert.ok(/\$780\.00/.test(txt),'combined month total missing');
+  assert.ok(/\$500\.00/.test(txt),'the SPY Day share is not shown');
+  assert.ok(/\$400\.00/.test(txt),'the stock share is not shown');
+  assert.ok(/-\$120\.00/.test(txt),'the options share is not shown');
+});
+
+t('the split is not repeated when only one module is in view',()=>{
+  resetFilter();
+  seed([trade(400,{module:'stock',date:'2026-12-03'}),
+        trade(500,{module:'spy_day',date:'2026-12-01'})]);
+  setFilter({mod:'stock'}); w.renderPerf();
+  const txt=screenText();
+  assert.ok(!/\$500\.00/.test(txt),'a filtered-out module leaked into the split');
+  resetFilter(); w.renderPerf();
+});
+
+const splits=()=>Array.from(
+  (w.document.getElementById('screen-perf')||w.document).querySelectorAll('.mo-split'));
+
+t('a month with one module gets no redundant split',()=>{
+  resetFilter();
+  seed([trade(400,{module:'stock',date:'2026-12-03'}),
+        trade(299,{module:'stock',date:'2026-12-04'})]);
+  // Counting how often $699.00 appears was my own bad assertion: the month
+  // total legitimately shows on six tiles. The thing to check is whether the
+  // split row was rendered at all.
+  assert.strictEqual(splits().length,0,
+    'a single-module month rendered a split that just repeats the bar');
+});
+
+t('a mixed month does render exactly one split row',()=>{
+  resetFilter();
+  seed([trade(400,{module:'stock',date:'2026-12-03'}),
+        trade(500,{module:'spy_day',date:'2026-12-01'})]);
+  assert.strictEqual(splits().length,1,'expected one split row per mixed month');
+  assert.strictEqual(splits()[0].children.length,2,'both modules should be named');
+});
+
+t('a partial answer counts, and is not silently discarded',()=>{
+  resetFilter();
+  // Two yes, two partial. Partial scores half, so 3 of 4 = 75%.
+  seed([trade(10,{rulesFollowed:'yes'}),trade(10,{rulesFollowed:'yes'}),
+        trade(10,{rulesFollowed:'partial'}),trade(10,{rulesFollowed:'partial'})]);
+  assert.strictEqual(tile('Rules Comp.'),'75%',
+    'got '+tile('Rules Comp.')+' — partial answers were dropped from the ratio');
+  const sb=sub('Rules Comp.')||'';
+  assert.ok(/2\/4/.test(sb),'denominator wrong: '+sb);
+  assert.ok(/2 partial/.test(sb),'the partial count is not disclosed: '+sb);
+});
+
+t('a journal of nothing but partials is not reported as unlogged',()=>{
+  resetFilter();
+  seed([trade(10,{rulesFollowed:'partial'}),trade(-5,{rulesFollowed:'partial'})]);
+  assert.strictEqual(tile('Rules Comp.'),'50%',
+    'all-partial reads '+tile('Rules Comp.')+' — it was being treated as no answer');
+});
+
+t('adherence can be set from the log without opening a trade',()=>{
+  resetFilter();
+  seed([trade(10,{id:'cyc1'})]);
+  assert.strictEqual(w.eval("state.trades[0].rulesFollowed||''"),'',
+    'fixture should start unanswered');
+  w.atCycleRules('cyc1');
+  assert.strictEqual(w.eval("state.trades[0].rulesFollowed"),'yes');
+  w.atCycleRules('cyc1');
+  assert.strictEqual(w.eval("state.trades[0].rulesFollowed"),'partial');
+  w.atCycleRules('cyc1');
+  assert.strictEqual(w.eval("state.trades[0].rulesFollowed"),'no');
+  // Back to unanswered, so a mis-click is reversible rather than a wrong
+  // answer you cannot clear.
+  w.atCycleRules('cyc1');
+  assert.strictEqual(w.eval("state.trades[0].rulesFollowed"),'');
+});
+
+t('an unknown trade id does nothing rather than throwing',()=>{
+  resetFilter(); seed([trade(10,{id:'cyc1'})]);
+  w.atCycleRules('not-a-real-id');
+  assert.strictEqual(w.eval("state.trades.length"),1);
+});
+
 console.log(fails?('\n'+fails+' failing'):'\nall green');
 process.exit(fails?1:0);

@@ -4495,7 +4495,9 @@ function renderLog(){
       <td class="mono ${plCls}">${t.netPL!=null?$(t.netPL):'—'}</td>
       <td class="mono">${t.rr>0?'1:'+t.rr:'—'}</td>
       <td><span class="grade-badge ${gc}">${t.grade||'—'}</span></td>
-      <td class="${rsCls}" style="font-size:15px;text-align:center">${rs}</td>
+      <td class="${rsCls}" style="font-size:15px;text-align:center;cursor:pointer"
+        title="Did this trade follow your rules? Click to set." 
+        onclick="atCycleRules('${String(t.id).replace(/'/g,"\\'")}')">${rs}</td>
       <td style="white-space:nowrap">${(t.legs&&t.legs.length)?`<button class="icon-btn" id="legsbtn-${t.id}" onclick="toggleTradeLegs('${t.id}')" title="Show the individual contracts traded in this session" style="width:26px;height:26px;color:var(--gold);font-size:14px;font-weight:800;line-height:1">⌄</button>`:''}<button class="icon-btn" onclick="openEditTrade('${t.id}')" title="Edit" style="width:26px;height:26px;color:var(--blue)"><svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 1.5l2 2L3 10H1V8L7.5 1.5z"/></svg></button><button class="icon-btn" onclick="deleteTrade('${t.id}')" title="Delete" style="width:26px;height:26px;color:var(--red)"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1 1l8 8M9 1L1 9"/></svg></button></td>
     </tr>${(t.legs&&t.legs.length)?`<tr id="legs-${t.id}" hidden><td colspan="14" style="padding:0 10px;background:var(--surface)">${legsTableHtml(t)}</td></tr>`:''}`;
   }).join('');
@@ -4546,6 +4548,22 @@ function perfSetAcct(v){state.perfFilter.acct=v;renderPerf();}
 function perfSetMod(v){state.perfFilter.mod=v;renderPerf();}
 function perfSetNature(v){state.perfFilter.nature=v;renderPerf();}
 function perfSetDir(v){state.perfFilter.dir=v;renderPerf();}
+// Rule adherence on a trade that arrived without it. Every import path sets
+// rulesFollowed to '' and never asks, and the entry forms default the
+// dropdown to blank, so most trades carry no answer -- and the only way to
+// supply one was the edit modal, one trade at a time. Clicking the cell
+// cycles — → yes → partial → no → —, which makes a backlog a minute's work
+// rather than an afternoon's.
+function atCycleRules(id){
+  const t=(state.trades||[]).filter(x=>String(x.id)===String(id))[0];
+  if(!t)return;
+  const order=['','yes','partial','no'];
+  const i=order.indexOf(t.rulesFollowed||'');
+  t.rulesFollowed=order[(i<0?0:i+1)%order.length];
+  saveState();
+  try{ renderLog(); }catch(e){}
+  try{ renderPerf(); }catch(e){}
+}
 // ── DATE RANGE ───────────────────────────────────────────────────────────
 // Every figure on this screen was all-time, with no way to ask "how did
 // December go". Worse, the module filter silently scoped the monthly bars
@@ -4653,13 +4671,19 @@ function renderPerf(){
     // what you logged" with most trades unlogged is its own problem and
     // hiding the denominator would just swap one wrong impression for a
     // flattering one.
+    // 'partial' is an answer, and leaving it out of both the numerator and
+    // the denominator silently discarded those trades -- a journal of all
+    // partials would have reported "none logged". It scores as half, which
+    // is what the trade-quality score at the bottom of this file already
+    // does, so the two cannot disagree.
     const rulesY=trades.filter(t=>t.rulesFollowed==='yes').length;
     const rulesN=trades.filter(t=>t.rulesFollowed==='no').length;
-    const rulesAnswered=rulesY+rulesN;
+    const rulesP=trades.filter(t=>t.rulesFollowed==='partial').length;
+    const rulesAnswered=rulesY+rulesN+rulesP;
     const rulesBlank=trades.length-rulesAnswered;
-    const comp=rulesAnswered?rulesY/rulesAnswered*100:0;
+    const comp=rulesAnswered?((rulesY+rulesP*0.5)/rulesAnswered*100):0;
     return{totalNet,totalFees,wr,avgW,avgL,pf,grossW,grossL,maxW,maxL,avgRR,comp,
-      rulesY,rulesN,rulesAnswered,rulesBlank,
+      rulesY,rulesN,rulesP,rulesAnswered,rulesBlank,
       wins:wins.length,losses:losses.length,total:trades.length};
   }
 
@@ -4679,7 +4703,9 @@ function renderPerf(){
       {l:'Rules Comp.',
         v:s.rulesAnswered?(s.comp.toFixed(0)+'%'):'—',
         sub:s.rulesAnswered
-          ?(s.rulesY+'/'+s.rulesAnswered+' logged'+(s.rulesBlank?(' \u00b7 '+s.rulesBlank+' blank'):''))
+          ?(s.rulesY+'/'+s.rulesAnswered+' logged'
+            +(s.rulesP?(' \u00b7 '+s.rulesP+' partial'):'')
+            +(s.rulesBlank?(' \u00b7 '+s.rulesBlank+' blank'):''))
           :(s.total+' trades, none logged'),
         c:!s.rulesAnswered?'':s.comp>=80?'green':s.comp>=60?'gold':'red'},
     // `sub` renders the denominator under a tile whose headline figure is a
@@ -4999,9 +5025,15 @@ function renderPerf(){
   filtered.forEach(t=>{
     const mo=(t.date||'').slice(0,7);
     if(!mo)return;
-    if(!monthMap[mo])monthMap[mo]={net:0,trades:0,wins:0};
+    if(!monthMap[mo])monthMap[mo]={net:0,trades:0,wins:0,mods:{}};
     monthMap[mo].net+=t.netPL;monthMap[mo].trades++;
     if(t.netPL>0)monthMap[mo].wins++;
+    // Kept per month so a combined view can show where the month's P&L came
+    // from. Picking a module to see a month was the thing that made a real
+    // month of SPY trading look like a missing one.
+    const mk=t.module||'other';
+    const mm=monthMap[mo].mods[mk]||(monthMap[mo].mods[mk]={net:0,trades:0});
+    mm.net+=t.netPL; mm.trades++;
   });
   // Show the current month even when nothing in scope landed in it. A month
   // with no matching trades used to be absent entirely, which is what made a
@@ -5040,6 +5072,20 @@ function renderPerf(){
         <div style="width:76px;font-size:12px;font-weight:700;color:${m.net>=0?'var(--green)':'var(--red)'};text-align:right;flex-shrink:0">${$(m.net)}</div>
         <div style="width:56px;font-size:10px;color:var(--fg3);flex-shrink:0">${m.empty?'no trades':(m.trades+'T · '+wr2.toFixed(0)+'%W')}</div>
       </div>`;
+      // Where the month's money actually came from. Only shown on a combined
+      // view, because on a single-module view it would just repeat the bar.
+      if(modF==='all'&&!m.empty){
+        const parts=Object.keys(m.mods).sort((x,y)=>Math.abs(m.mods[y].net)-Math.abs(m.mods[x].net));
+        if(parts.length>1){
+          html+=`<div class="mo-split" style="display:flex;gap:10px;flex-wrap:wrap;margin:-3px 0 8px 74px">`
+            +parts.map(k=>{
+              const v=m.mods[k];
+              return `<span style="font-size:10px;color:var(--fg3)">${modLabel(k)} `
+                +`<span style="font-family:var(--mono);color:${v.net>=0?'var(--green)':'var(--red)'}">`
+                +`${$(v.net)}</span> <span style="opacity:.6">${v.trades}T</span></span>`;
+            }).join('')+`</div>`;
+        }
+      }
     });
     html+=`</div>`;
   }
