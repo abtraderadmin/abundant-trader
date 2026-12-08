@@ -4267,7 +4267,28 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
   const avgW=wins.length?wins.reduce((s,t)=>s+t.netPL,0)/wins.length:0;
   const losses=statBase.filter(t=>t.netPL<=0);
   const avgL=losses.length?losses.reduce((s,t)=>s+t.netPL,0)/losses.length:0;
-  const pf=avgL!==0?Math.abs(avgW/avgL):0;
+  // Profit factor is gross profit divided by gross loss. This used to compute
+  // |avgWin / avgLoss|, which is the PAYOFF RATIO -- a different statistic
+  // that ignores how OFTEN each happens. The two are equal only when the
+  // number of wins equals the number of losses, which is why one account
+  // always looked right and the others did not.
+  //
+  // The error was not cosmetic: it can report a profitable account as losing.
+  // An account closing clearly positive on many more wins than losses showed
+  // a figure below 1 -- "you lose more than you make" -- when the real figure
+  // was comfortably above it. A number that says a winning account is broken
+  // is worse than showing no number at all.
+  //
+  //   profit factor = (avgWin x wins) / (avgLoss x losses)
+  //                 = payoff ratio x (wins / losses)
+  //
+  // Returns null, not 0, when there is nothing to divide by: no losing trades
+  // means the ratio is undefined, and no winning trades means a true 0. Both
+  // rendered as a dash before, so a perfect record and a total wipeout looked
+  // identical.
+  const grossW=wins.reduce((s,t)=>s+t.netPL,0);
+  const grossL=Math.abs(losses.reduce((s,t)=>s+t.netPL,0));
+  const pf=grossL>0?(grossW/grossL):null;
   const cashToggle=`<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><button onclick="state.cashFilter=!state.cashFilter;renderGoals();renderGoals('goalsRibbon2','statsRow2');renderPerf()" style="font-size:10px;padding:3px 9px;border-radius:12px;border:1px solid var(--border);cursor:pointer;background:${cashOn?'var(--gold)':'transparent'};color:${cashOn?'#111':'var(--fg3)'};font-weight:700;letter-spacing:.06em">${cashOn?'CASH':'ALL'}</button>${cashOn?'<span style="font-size:10px;color:var(--gold)">Eval &amp; sim excluded · PA counts as cash</span>':''}</div>`;
   // Within a screen there is only one kind of trade now, so the split tiles
   // are gone; the headline figure is this screen's figure.
@@ -4287,7 +4308,8 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
     {l:'Win Rate',v:statBase.length?wr.toFixed(0)+'%':'—',c:wr>=50?'green':wr>0?'red':''},
     {l:'Avg Win',v:avgW?$(avgW):'—',c:'green'},
     {l:'Avg Loss',v:avgL?$(avgL):'—',c:'red'},
-    {l:'Profit Factor',v:pf>0?pf.toFixed(2):'—',c:pf>=1.5?'green':pf>=1?'gold':pf>0?'red':''},
+    {l:'Profit Factor',v:pf==null?(wins.length?'∞':'—'):pf.toFixed(2),
+      c:pf==null?(wins.length?'green':''):pf>=1.5?'green':pf>=1?'gold':'red'},
   ].map(s=>`<div class="stat-tile"><div class="stat-lbl">${s.l}</div><div class="stat-val ${s.c}">${s.v}</div></div>`).join('');
   const allAcctNames=[...(state.settings.evalAccounts||[]),...(state.settings.paAccounts||[])]
     .filter(n=>n.trim()&&!atAcctClosed(n));
@@ -4551,14 +4573,50 @@ function renderPerf(){
     const wr=trades.length?wins.length/trades.length*100:0;
     const avgW=wins.length?wins.reduce((s,t)=>s+t.netPL,0)/wins.length:0;
     const avgL=losses.length?losses.reduce((s,t)=>s+t.netPL,0)/losses.length:0;
-    const pf=avgL!==0?Math.abs(avgW/avgL):0;
+    // Profit factor is gross profit divided by gross loss. This used to compute
+    // |avgWin / avgLoss|, which is the PAYOFF RATIO -- a different statistic
+    // that ignores how OFTEN each happens. The two are equal only when the
+    // number of wins equals the number of losses, which is why one account
+    // always looked right and the others did not.
+    //
+    // The error was not cosmetic: it can report a profitable account as losing.
+    // An account closing clearly positive on many more wins than losses showed
+    // a figure below 1 -- "you lose more than you make" -- when the real figure
+    // was comfortably above it. A number that says a winning account is broken
+    // is worse than showing no number at all.
+    //
+    //   profit factor = (avgWin x wins) / (avgLoss x losses)
+    //                 = payoff ratio x (wins / losses)
+    //
+    // Returns null, not 0, when there is nothing to divide by: no losing trades
+    // means the ratio is undefined, and no winning trades means a true 0. Both
+    // rendered as a dash before, so a perfect record and a total wipeout looked
+    // identical.
+    const grossW=wins.reduce((s,t)=>s+t.netPL,0);
+    const grossL=Math.abs(losses.reduce((s,t)=>s+t.netPL,0));
+    const pf=grossL>0?(grossW/grossL):null;
     const maxW=wins.length?Math.max(...wins.map(t=>t.netPL)):0;
     const maxL=losses.length?Math.min(...losses.map(t=>t.netPL)):0;
     const rrs=trades.filter(t=>t.rr>0);
     const avgRR=rrs.length?rrs.reduce((s,t)=>s+t.rr,0)/rrs.length:0;
+    // Compliance is measured over trades that actually carry an answer.
+    // Dividing by every trade counted an unanswered trade as a broken rule,
+    // so a journal with most trades unlogged read as near-total
+    // indiscipline -- 7 ticked out of 53 showed "13%" when only 8 trades had
+    // been answered at all and 7 of those 8 followed the rules.
+    //
+    // The unanswered count is returned alongside and shown, because "88% of
+    // what you logged" with most trades unlogged is its own problem and
+    // hiding the denominator would just swap one wrong impression for a
+    // flattering one.
     const rulesY=trades.filter(t=>t.rulesFollowed==='yes').length;
-    const comp=trades.length?rulesY/trades.length*100:0;
-    return{totalNet,totalFees,wr,avgW,avgL,pf,maxW,maxL,avgRR,comp,wins:wins.length,losses:losses.length,total:trades.length};
+    const rulesN=trades.filter(t=>t.rulesFollowed==='no').length;
+    const rulesAnswered=rulesY+rulesN;
+    const rulesBlank=trades.length-rulesAnswered;
+    const comp=rulesAnswered?rulesY/rulesAnswered*100:0;
+    return{totalNet,totalFees,wr,avgW,avgL,pf,grossW,grossL,maxW,maxL,avgRR,comp,
+      rulesY,rulesN,rulesAnswered,rulesBlank,
+      wins:wins.length,losses:losses.length,total:trades.length};
   }
 
   function statGrid(s){
@@ -4567,14 +4625,23 @@ function renderPerf(){
       {l:'Fees Paid',v:$(s.totalFees),c:'red'},
       {l:'Trades',v:s.total,c:''},
       {l:'Win Rate',v:s.wr.toFixed(0)+'%',c:s.wr>=50?'green':'red'},
-      {l:'Profit Factor',v:s.pf>0?s.pf.toFixed(2):'—',c:s.pf>=1.5?'green':s.pf>=1?'gold':'red'},
+      {l:'Profit Factor',v:s.pf==null?(s.wins?'∞':'—'):s.pf.toFixed(2),
+        c:s.pf==null?(s.wins?'green':''):s.pf>=1.5?'green':s.pf>=1?'gold':'red'},
       {l:'Avg Win',v:s.avgW?$(s.avgW):'—',c:'green'},
       {l:'Avg Loss',v:s.avgL?$(s.avgL):'—',c:'red'},
       {l:'Best Trade',v:s.maxW?$(s.maxW):'—',c:'green'},
       {l:'Worst Trade',v:s.maxL?$(s.maxL):'—',c:'red'},
       {l:'Avg R:R',v:s.avgRR>0?'1:'+s.avgRR.toFixed(2):'—',c:s.avgRR>=2?'green':s.avgRR>=1?'gold':'red'},
-      {l:'Rules Comp.',v:s.comp.toFixed(0)+'%',c:s.comp>=80?'green':s.comp>=60?'gold':'red'},
-    ].map(x=>`<div class="stat-tile"><div class="stat-lbl">${x.l}</div><div class="stat-val ${x.c}">${x.v}</div></div>`).join('')}</div>`;
+      {l:'Rules Comp.',
+        v:s.rulesAnswered?(s.comp.toFixed(0)+'%'):'—',
+        sub:s.rulesAnswered
+          ?(s.rulesY+'/'+s.rulesAnswered+' logged'+(s.rulesBlank?(' \u00b7 '+s.rulesBlank+' blank'):''))
+          :(s.total+' trades, none logged'),
+        c:!s.rulesAnswered?'':s.comp>=80?'green':s.comp>=60?'gold':'red'},
+    // `sub` renders the denominator under a tile whose headline figure is a
+    // ratio. Without it the field would have been computed and dropped --
+    // the same "added something nothing reads" mistake as the render hook.
+    ].map(x=>`<div class="stat-tile"><div class="stat-lbl">${x.l}</div><div class="stat-val ${x.c}">${x.v}</div>${x.sub?`<div style="font-size:9px;color:var(--fg3);margin-top:2px">${x.sub}</div>`:''}</div>`).join('')}</div>`;
   }
 
   function equityChart(trades){
@@ -4916,7 +4983,21 @@ function renderPerf(){
     // Count remaining Sun(0)–Thu(4) trading nights only — not calendar days
     let daysLeft=0;for(let _d=today2.getDate()+1;_d<=daysInMo;_d++){const _dow=new Date(today2.getFullYear(),today2.getMonth(),_d).getDay();if(_dow<=4)daysLeft++;}
     const curMoNet=(monthMap[moKey]||{}).net||0;
-    const projMoEnd=curMoNet+avgDay*daysLeft;
+    // The month-end estimate projects THIS month forward, so it has to use
+    // this month's own daily rate. It used the all-time average, which mixes
+    // scopes: a month running well gets dragged below its own current total
+    // by earlier months' losses, and the tile then reads lower than the
+    // "This Month" tile sitting next to it. That is not a forecast, it is two
+    // different periods added together.
+    //
+    // The year projection keeps the all-time rate, which is the right base
+    // for a long horizon.
+    const moDates=[...new Set(filtered
+      .filter(t=>String(t.date||'').slice(0,7)===moKey)
+      .map(t=>String(t.date||'').slice(0,10)).filter(Boolean))];
+    const moDays=moDates.length;
+    const avgDayMo=moDays?(curMoNet/moDays):avgDay;
+    const projMoEnd=curMoNet+avgDayMo*daysLeft;
     const projYear=avgDay*(state.settings.tradingDays||260);
     html+=`<div class="section-title" style="margin:4px 0 10px">Goal Tracking — ${acctF!=='all'?acctF:'Overall'}</div>
     <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:20px">
@@ -4934,8 +5015,8 @@ function renderPerf(){
       <div class="stats-row">
         <div class="stat-tile"><div class="stat-lbl">Avg/Trade Day</div><div class="stat-val ${avgDay>=0?'green':'red'}">${$(avgDay)}</div></div>
         <div class="stat-tile"><div class="stat-lbl">This Month</div><div class="stat-val ${curMoNet>=0?'green':'red'}">${$(curMoNet)}</div></div>
-        <div class="stat-tile"><div class="stat-lbl">Month-End Est. <span style="font-size:9px;color:var(--fg3)">(Sun–Thu)</span></div><div class="stat-val ${projMoEnd>=0?'green':'red'}">${$(projMoEnd)}</div></div>
-        <div class="stat-tile"><div class="stat-lbl">Year Projection</div><div class="stat-val ${projYear>=0?'green':'red'}">${$(projYear)}</div></div>
+        <div class="stat-tile" title="This month's own rate (${$(avgDayMo)} over ${moDays} trade day${moDays===1?'':'s'}) carried across ${daysLeft} remaining day${daysLeft===1?'':'s'}."><div class="stat-lbl">Month-End Est. <span style="font-size:9px;color:var(--fg3)">(Sun–Thu)</span></div><div class="stat-val ${projMoEnd>=0?'green':'red'}">${$(projMoEnd)}</div><div style="font-size:9px;color:var(--fg3);margin-top:2px">from ${moDays} day${moDays===1?'':'s'} this month</div></div>
+        <div class="stat-tile" title="All-time average day (${$(avgDay)} over ${activeDays} trade day${activeDays===1?'':'s'}) across ${(state.settings.tradingDays||260)} trading days."><div class="stat-lbl">Year Projection</div><div class="stat-val ${projYear>=0?'green':'red'}">${$(projYear)}</div><div style="font-size:9px;color:var(--fg3);margin-top:2px">from all ${activeDays} trade days</div></div>
       </div>
     </div>`;
   }
