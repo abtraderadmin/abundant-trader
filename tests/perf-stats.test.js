@@ -199,5 +199,94 @@ t('the year projection still uses the whole record',()=>{
     'the year tile does not say it uses the full record');
 });
 
+console.log('— date range and scope labelling');
+
+const setFilter=o=>w.eval('Object.assign(state.perfFilter,'+JSON.stringify(o)+')');
+const resetFilter=()=>setFilter({acct:'all',mod:'all',dir:'all',nature:'all',
+  period:'all',from:'',to:''});
+const screenText=()=>{
+  const el=w.document.getElementById('screen-perf')||w.document.body;
+  return (el.textContent||'').replace(/\s+/g,' ');
+};
+// Two months of trades in two different modules: stock only in November,
+// SPY Day only in December. This is the shape that caused the confusion --
+// "I traded in December" is true, just not in the module being viewed.
+const twoModules=[
+  trade(400,{module:'stock',date:'2026-11-03'}),
+  trade(299.13,{module:'stock',date:'2026-11-20'}),
+  trade(500,{module:'spy_day',date:'2026-12-01'}),
+  trade(428.72,{module:'spy_day',date:'2026-12-02'})
+];
+
+t('a date range narrows the screen to that range',()=>{
+  resetFilter(); seed(twoModules);
+  assert.strictEqual(String(tile('Trades')),'4','all four should show with no range');
+  setFilter({period:'custom',from:'2026-12-01',to:'2026-12-31'});
+  w.renderPerf();
+  assert.strictEqual(String(tile('Trades')),'2','December alone should be 2 trades');
+  assert.strictEqual(tile('Net P/L'),'$928.72');
+  resetFilter(); w.renderPerf();
+});
+
+t('a range with nothing in it says so, and names the range',()=>{
+  resetFilter(); seed(twoModules);
+  setFilter({period:'custom',from:'2026-10-01',to:'2026-10-31'});
+  w.renderPerf();
+  const txt=screenText();
+  assert.ok(/No closed trades/.test(txt),'no empty-state message: '+txt.slice(0,200));
+  assert.ok(/2026-10-01 to 2026-10-31/.test(txt),
+    'the empty state does not name the range it searched');
+  resetFilter(); w.renderPerf();
+});
+
+t('the monthly bars say which module they are scoped to',()=>{
+  resetFilter(); seed(twoModules);
+  setFilter({mod:'stock'}); w.renderPerf();
+  const txt=screenText();
+  assert.ok(/Monthly P\/L/.test(txt),'no monthly section');
+  assert.ok(/STOCK ONLY/.test(txt),
+    'the monthly bars do not say they are stock-only, which is what made a '
+    +'module view look like missing months');
+  resetFilter(); w.renderPerf();
+});
+
+t('the current month appears even with no trades in the chosen module',()=>{
+  resetFilter(); seed(twoModules);
+  setFilter({mod:'stock'}); w.renderPerf();
+  const txt=screenText();
+  // Stock traded in November only. December must still be listed, stating
+  // that it is empty for this module, rather than vanishing.
+  assert.ok(/no trades/.test(txt),
+    'an empty current month is omitted instead of being shown as empty');
+  resetFilter(); w.renderPerf();
+});
+
+t('an empty month is not counted as a trading month',()=>{
+  resetFilter(); seed(twoModules);
+  setFilter({mod:'stock'}); w.renderPerf();
+  assert.strictEqual(String(tile('Trades')),'2','the placeholder month inflated the count');
+  assert.strictEqual(tile('Net P/L'),'$699.13','the placeholder changed the total');
+  resetFilter(); w.renderPerf();
+});
+
+t('switching to a custom range starts somewhere real, not empty',()=>{
+  resetFilter(); seed(twoModules);
+  w.perfSetPeriod('custom');
+  const f=w.eval('state.perfFilter.from'), to=w.eval('state.perfFilter.to');
+  assert.ok(f&&to,'custom range opened with empty bounds and filters everything out');
+  resetFilter(); w.renderPerf();
+});
+
+t('the preset ranges resolve to sane inclusive bounds',()=>{
+  const mtd=w.atPerfPeriod('mtd');
+  assert.ok(/^\d{4}-\d{2}-01$/.test(mtd.from),'month-to-date does not start on the 1st');
+  assert.ok(mtd.to>=mtd.from,'month-to-date ends before it starts');
+  const last=w.atPerfPeriod('lastmo');
+  assert.ok(last.to<mtd.from,'last month overlaps this month');
+  const d30=w.atPerfPeriod('d30');
+  assert.ok(d30.from<d30.to,'last 30 days is inverted');
+  assert.strictEqual(w.atPerfPeriod('all'),null,'all time should not filter');
+});
+
 console.log(fails?('\n'+fails+' failing'):'\nall green');
 process.exit(fails?1:0);

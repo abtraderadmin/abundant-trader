@@ -4546,6 +4546,50 @@ function perfSetAcct(v){state.perfFilter.acct=v;renderPerf();}
 function perfSetMod(v){state.perfFilter.mod=v;renderPerf();}
 function perfSetNature(v){state.perfFilter.nature=v;renderPerf();}
 function perfSetDir(v){state.perfFilter.dir=v;renderPerf();}
+// ── DATE RANGE ───────────────────────────────────────────────────────────
+// Every figure on this screen was all-time, with no way to ask "how did
+// December go". Worse, the module filter silently scoped the monthly bars
+// too: a month with no trades in the chosen module simply vanished, so a
+// stock-only view showed November alone and read as though December had been
+// lost, when the December trading was all SPY Day.
+//
+// Returns inclusive ISO bounds, or null for all time. Bounds are ISO strings
+// because the trade dates are ISO strings; comparing them as strings avoids
+// a Date round-trip and the timezone shift that comes with it.
+function atPerfPeriod(key,from,to){
+  const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')
+    +'-'+String(d.getDate()).padStart(2,'0');
+  const now=new Date();
+  const back=n=>{const d=new Date(now);d.setDate(d.getDate()-n);return d;};
+  switch(key){
+    case 'mtd':    return {from:iso(new Date(now.getFullYear(),now.getMonth(),1)),
+                           to:iso(now), label:'this month'};
+    case 'lastmo':{const a=new Date(now.getFullYear(),now.getMonth()-1,1);
+                   const b=new Date(now.getFullYear(),now.getMonth(),0);
+                   return {from:iso(a),to:iso(b),
+                     label:a.toLocaleDateString('en-US',{month:'long',year:'numeric'})};}
+    case 'd30':    return {from:iso(back(29)),to:iso(now),label:'last 30 days'};
+    case 'd90':    return {from:iso(back(89)),to:iso(now),label:'last 90 days'};
+    case 'ytd':    return {from:iso(new Date(now.getFullYear(),0,1)),to:iso(now),
+                           label:String(now.getFullYear())+' to date'};
+    case 'custom':{if(!from&&!to)return null;
+                   return {from:from||'0000-01-01',to:to||'9999-12-31',
+                     label:(from||'start')+' to '+(to||'now')};}
+    default: return null;
+  }
+}
+function perfSetPeriod(v){
+  state.perfFilter.period=v;
+  // Switching to a custom range with nothing in the boxes would filter
+  // everything out and look broken, so it starts at this month.
+  if(v==='custom'&&!state.perfFilter.from&&!state.perfFilter.to){
+    const r=atPerfPeriod('mtd');
+    state.perfFilter.from=r.from; state.perfFilter.to=r.to;
+  }
+  renderPerf();
+}
+function perfSetFrom(v){state.perfFilter.from=v||'';state.perfFilter.period='custom';renderPerf();}
+function perfSetTo(v){state.perfFilter.to=v||'';state.perfFilter.period='custom';renderPerf();}
 
 function renderPerf(){
   const el=document.getElementById('perfContent');if(!el)return;
@@ -4697,6 +4741,12 @@ function renderPerf(){
   if(modF!=='all')filtered=filtered.filter(t=>t.module===modF);
   if(natF!=='all')filtered=filtered.filter(t=>tradeMatchesNature(t,natF));
   if(dirF!=='all')filtered=filtered.filter(t=>tradeMatchesDir(t,dirF));
+  const perF=state.perfFilter.period||'all';
+  const perR=atPerfPeriod(perF,state.perfFilter.from,state.perfFilter.to);
+  if(perR)filtered=filtered.filter(t=>{
+    const d=String(t.date||'').slice(0,10);
+    return d&&d>=perR.from&&d<=perR.to;
+  });
 
   // Declared before the filter bar below reads it. It used to sit 36 lines
   // further down: with the CASH chip off the `||` short-circuited and the
@@ -4723,18 +4773,31 @@ function renderPerf(){
     {v:'all',l:'All Capital'},{v:'real',l:'Real Money only'},
     {v:'eval',l:'Eval / Prop only'},{v:'paper',l:'Paper / Sim only'},
   ];
+  const perList=[
+    {v:'all',l:'All Time'},{v:'mtd',l:'This Month'},{v:'lastmo',l:'Last Month'},
+    {v:'d30',l:'Last 30 Days'},{v:'d90',l:'Last 90 Days'},
+    {v:'ytd',l:'Year to Date'},{v:'custom',l:'Custom Range\u2026'},
+  ];
+  const dateBox=(id,val,fn)=>'<input type="date" value="'+(val||'')+'" '
+    +'onchange="'+fn+'(this.value)" style="font-size:11px;padding:3px 7px;'
+    +'border-radius:8px;border:1px solid var(--border);background:var(--bg2);'
+    +'color:var(--fg)">';
 
   let html=`<div style="display:flex;gap:10px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
     ${atDropdown('pf-acct',acctF,acctList,'perfSetAcct',190)}
     ${atDropdown('pf-mod',modF,modList,'perfSetMod',150)}
     ${atDropdown('pf-nat',natF,natList,'perfSetNature',175)}
     ${atDropdown('pf-dir',dirF,dirList,'perfSetDir',155)}
+    ${atDropdown('pf-per',perF,perList,'perfSetPeriod',150)}
+    ${perF==='custom'?(dateBox('pf-from',state.perfFilter.from,'perfSetFrom')
+      +'<span style="color:var(--fg3);font-size:11px">to</span>'
+      +dateBox('pf-to',state.perfFilter.to,'perfSetTo')):''}
     <button onclick="state.cashFilter=!state.cashFilter;renderGoals();renderGoals('goalsRibbon2','statsRow2');renderPerf()" style="font-size:10px;padding:4px 10px;border-radius:12px;border:1px solid var(--border);cursor:pointer;background:${cashOnP?'var(--gold)':'transparent'};color:${cashOnP?'#111':'var(--fg3)'};font-weight:700">${cashOnP?'CASH ✓':'CASH'}</button>
     <span style="color:var(--fg3);font-size:12px;margin-left:4px">${filtered.length} closed trade${filtered.length!==1?'s':''}</span>
   </div>`;
 
   if(!filtered.length){
-    html+=`<div class="empty-state"><div class="empty-icon">🔍</div><div class="empty-text">No trades for this filter</div><div class="empty-sub">Try a different account or module.</div></div>`;
+    html+=`<div class="empty-state"><div class="empty-icon">🔍</div><div class="empty-text">No closed trades${modF!=='all'?' in '+modF.replace('_',' '):''}${perR?' '+perR.label:''}</div><div class="empty-sub">${perR?'Widen the date range, or try':'Try'} a different account or module. This counts closed trades only \u2014 open positions are not here.</div></div>`;
     el.innerHTML=html;
     return;
   }
@@ -4940,10 +5003,28 @@ function renderPerf(){
     monthMap[mo].net+=t.netPL;monthMap[mo].trades++;
     if(t.netPL>0)monthMap[mo].wins++;
   });
+  // Show the current month even when nothing in scope landed in it. A month
+  // with no matching trades used to be absent entirely, which is what made a
+  // stock-only view in December look like December had gone missing -- the
+  // December trading was real, it was just SPY Day. An empty row saying so
+  // answers that in one line; silence does not.
+  const nowKey=new Date().toISOString().slice(0,7);
+  const inRange=!perR||(nowKey>=perR.from.slice(0,7)&&nowKey<=perR.to.slice(0,7));
+  if(!monthMap[nowKey]&&inRange)monthMap[nowKey]={net:0,trades:0,wins:0,empty:true};
   const months=Object.keys(monthMap).sort().reverse().slice(0,6);
+  // Every section below is scoped by the filters, so each one says so. Only
+  // "BY ACCOUNT" did, which left the monthly bars and the goal reading like
+  // whole-account figures when they were one module's.
+  const scopeBits=[];
+  if(modF!=='all')scopeBits.push(modF.replace('_',' ')+' only');
+  if(acctF!=='all')scopeBits.push(acctF);
+  if(perR)scopeBits.push(perR.label);
+  const scopeLbl=scopeBits.length
+    ?' <span style="font-size:10px;color:var(--fg3);font-weight:600;letter-spacing:.04em">\u00b7 '
+      +scopeBits.join(' \u00b7 ').toUpperCase()+'</span>':'';
   if(months.length){
     const maxAbs=Math.max(...months.map(x=>Math.abs(monthMap[x].net)))||1;
-    html+=`<div class="section-title" style="margin:4px 0 10px">Monthly P/L</div>
+    html+=`<div class="section-title" style="margin:4px 0 10px">Monthly P/L${scopeLbl}</div>
     <div style="margin-bottom:20px">`;
     months.forEach(mo=>{
       const m=monthMap[mo];
@@ -4957,7 +5038,7 @@ function renderPerf(){
           <div style="height:100%;width:${bar}%;background:${m.net>=0?'var(--green)':'var(--red)'};opacity:.75;border-radius:3px"></div>
         </div>
         <div style="width:76px;font-size:12px;font-weight:700;color:${m.net>=0?'var(--green)':'var(--red)'};text-align:right;flex-shrink:0">${$(m.net)}</div>
-        <div style="width:56px;font-size:10px;color:var(--fg3);flex-shrink:0">${m.trades}T · ${wr2.toFixed(0)}%W</div>
+        <div style="width:56px;font-size:10px;color:var(--fg3);flex-shrink:0">${m.empty?'no trades':(m.trades+'T · '+wr2.toFixed(0)+'%W')}</div>
       </div>`;
     });
     html+=`</div>`;
@@ -4999,7 +5080,7 @@ function renderPerf(){
     const avgDayMo=moDays?(curMoNet/moDays):avgDay;
     const projMoEnd=curMoNet+avgDayMo*daysLeft;
     const projYear=avgDay*(state.settings.tradingDays||260);
-    html+=`<div class="section-title" style="margin:4px 0 10px">Goal Tracking — ${acctF!=='all'?acctF:'Overall'}</div>
+    html+=`<div class="section-title" style="margin:4px 0 10px">Goal Tracking — ${acctF!=='all'?acctF:'Overall'}${modF!=='all'||perR?scopeLbl:''}</div>
     <div style="background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:20px">
       <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">
         <span style="font-size:12px;color:var(--fg2)">Progress to ${$(acctGoal)} goal</span>
