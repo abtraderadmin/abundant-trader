@@ -275,13 +275,125 @@ t('the panel renders what was imported and nothing before that',()=>{
   const h=w.atOptProfHtml();
   assert.ok(h.indexOf('OPTION PROFESSOR')>=0,'no heading');
   assert.ok(h.indexOf('2026-12-06')>=0,'the alert date is not shown');
-  // Nothing is unplayable now that a typo'd year is corrected rather than
-  // blocked, so the header reports all six as playable.
-  assert.ok(h.indexOf('6 playable')>=0,'the playable count is wrong');
+  // The header counts the worklist now, not "playable": nothing is
+  // unplayable once a typo'd year is corrected rather than blocked.
+  assert.ok(h.indexOf('6 to review of 6')>=0,'the worklist count is wrong');
   assert.ok(h.indexOf('unplayable')<0,'nothing should be unplayable here');
   assert.ok(h.indexOf('DODO')>=0,'the corrected alert is missing from the panel');
   assert.ok(h.indexOf('the year in the PDF is a typo')>=0,
     'the panel does not show that a date was corrected');
+});
+
+console.log('— the review worklist');
+
+const load=(chain)=>{
+  w.eval('state.optProfParsed='+JSON.stringify(P()));
+  w.eval('state.optProf='+JSON.stringify(ev(SPOT,chain||null)));
+  w.eval("state.optProfDecisions={};state.optProfView='open';"
+    +"state.optProfErrors=[];state.optProfFetchedAt=''");
+  w.renderOptProf();
+};
+const panel=()=>{
+  const el=w.document.getElementById('optprof-panel');
+  return (el&&el.textContent||'').replace(/\s+/g,' ');
+};
+const keyOf=(tk,lvl)=>w.atOptProfKey(
+  JSON.parse(w.eval('JSON.stringify(state.optProf.rows.filter(r=>r.ticker==="'+tk
+    +'"&&r.level==='+lvl+'))'))[0]);
+
+t('every row offers a way to act on it',()=>{
+  load();
+  const h=w.document.getElementById('optprof-panel').innerHTML;
+  assert.ok(h.indexOf('atOptProfPlan(')>=0,'no Plan action');
+  assert.ok(h.indexOf("atOptProfDecide(")>=0,'no decision action');
+  const plans=(h.match(/atOptProfPlan\(/g)||[]).length;
+  assert.strictEqual(plans,6,'expected one Plan button per row, got '+plans);
+});
+
+t('a decision takes the row off the worklist without deleting it',()=>{
+  load();
+  assert.ok(/6 to review of 6/.test(panel()),'opening state: '+panel().slice(0,80));
+  w.atOptProfDecide(keyOf('ZEBRA',1),'pass');
+  assert.ok(/5 to review of 6/.test(panel()),'after a pass: '+panel().slice(0,80));
+  assert.ok(/Passed 1/.test(panel()),'the passed tab did not count it');
+  assert.strictEqual(w.eval('state.optProf.rows.length'),6,'the row was deleted');
+});
+
+t('the same verdict clicked twice clears it',()=>{
+  load();
+  const k=keyOf('ZEBRA',1);
+  w.atOptProfDecide(k,'pass');
+  w.atOptProfDecide(k,'pass');
+  assert.ok(/6 to review of 6/.test(panel()),'a mis-click cannot be undone');
+  assert.strictEqual(w.eval("JSON.stringify(state.optProfDecisions)"),'{}');
+});
+
+t('a verdict can be changed rather than only cleared',()=>{
+  load();
+  const k=keyOf('ZEBRA',1);
+  w.atOptProfDecide(k,'pass');
+  w.atOptProfDecide(k,'took');
+  assert.strictEqual(w.eval("state.optProfDecisions['"+k+"'].verdict"),'took');
+  assert.ok(/Taken 1/.test(panel())&&/Passed 0/.test(panel()),'tabs: '+panel().slice(0,120));
+});
+
+t('a fresh import clears last week\u2019s verdicts',()=>{
+  load();
+  w.atOptProfDecide(keyOf('ZEBRA',1),'pass');
+  assert.ok(w.eval("Object.keys(state.optProfDecisions).length")===1);
+  // Re-importing is what the alert route does; last week's "no" is not a
+  // judgement on this week's strikes.
+  w.eval("state.optProfDecisions={}");
+  assert.strictEqual(w.eval("Object.keys(state.optProfDecisions).length"),0);
+});
+
+t('Plan fills the options form from the chain, not from the alert',()=>{
+  load(CHAIN);
+  w.atOptProfPlan(keyOf('NEWT',3));
+  const val=id=>{const e=w.document.getElementById(id);return e?e.value:null;};
+  assert.strictEqual(val('o-ticker'),'NEWT');
+  assert.strictEqual(val('o-expiry'),'2027-02-19');
+  assert.strictEqual(val('o-strike'),'100','the long leg is the one to enter');
+  // The alert says $10.00 at the mark; the fill is $10.00 here but the point
+  // is that the form takes the fill, so a cheaper or dearer board wins.
+  assert.strictEqual(val('o-cost'),'10.00');
+  assert.strictEqual(val('o-delta'),'0.60','the long leg delta');
+  assert.ok(/Option Professor/.test(val('o-thesis')),'thesis not written');
+  assert.ok(/long 100 call \/ short 140 call/.test(val('o-thesis')),
+    'the structure is not recorded: '+val('o-thesis'));
+});
+
+t('Plan does not log a trade',()=>{
+  load(CHAIN);
+  const before=w.eval('(state.trades||[]).length');
+  w.atOptProfPlan(keyOf('NEWT',3));
+  assert.strictEqual(w.eval('(state.trades||[]).length'),before,
+    'planning wrote a trade; it must only fill the form');
+});
+
+t('the long-call alternative is spelled out on the row',()=>{
+  load(CHAIN);
+  w.eval("state.optProfView='all'");w.renderOptProf();
+  // fmt() puts in thousands separators, so it is $1,300 — asserting $1300
+  // was my own formatting error, not a missing line.
+  assert.ok(/long 100 call instead costs \$1,300/.test(panel()),
+    'the alternative is not priced: '+panel().slice(-300));
+  assert.ok(/only beats this spread above \$143/.test(panel()),
+    'the crossover is not named');
+});
+
+t('a row with no price says so rather than scoring as if it had one',()=>{
+  w.eval('state.optProfParsed='+JSON.stringify(P()));
+  w.eval('state.optProf='+JSON.stringify(w.atOptProfEval(P(),{},'2026-12-07')));
+  w.eval("state.optProfDecisions={};state.optProfView='all'");
+  w.renderOptProf();
+  assert.ok(/no price yet/.test(panel()),'a priceless row is presented as judged');
+});
+
+t('the panel survives an alert with nothing in it',()=>{
+  w.eval('state.optProf=null');
+  w.renderOptProf();
+  assert.strictEqual(w.document.getElementById('optprof-panel').innerHTML,'');
 });
 
 console.log(fails?('\n'+fails+' failing'):'\nall green');

@@ -13541,66 +13541,254 @@ function atOptProfEval(parsed,spot,nowISO,chain,expiries){
     blocked:rows.filter(function(r){return r.blocks.length;}).length};
 }
 
+// ── PRICING THE WEEK'S ALERT ─────────────────────────────────────────────
+// Without this the panel can only repeat what the PDF says. The alert quotes
+// a debit at the mark from whenever it was written; what matters is the spot
+// now and the fill now, and the two have been far apart in both directions.
+//
+// Fetched one symbol at a time on purpose. A burst trips the rate limit and
+// returns a Note body that looks like data, and a half-filled chain is worse
+// than none: it prices some legs live and leaves others on the alert's stale
+// numbers, so the comparison is between two different days.
+async function atOptProfFetch(force,onProgress){
+  const E=state.optProf;
+  const P=state.optProfParsed;
+  if(!P)throw new Error('Import the alert first.');
+  const all=[].concat(P.level1||[],P.level2||[],P.level3||[]);
+  const syms=[];
+  all.forEach(function(x){
+    const t=String(x.ticker||'').toUpperCase();
+    if(t&&syms.indexOf(t)<0)syms.push(t);
+  });
+  const spot=Object.assign({},state.optProfSpot||{});
+  const chain=Object.assign({},state.optChain||{});
+  const expiries=Object.assign({},state.optExpiries||{});
+  // Only these need a chain: a strangle is judged on its breakeven, which the
+  // alert's own premium already gives, but a spread's whole character is the
+  // gap between the two legs and that has to come from the board.
+  const needChain={};
+  (P.level3||[]).forEach(function(x){needChain[String(x.ticker||'').toUpperCase()]=1;});
+  (P.level2||[]).forEach(function(x){needChain[String(x.ticker||'').toUpperCase()]=1;});
+  const errs=[];
+  for(let i=0;i<syms.length;i++){
+    const sym=syms[i];
+    if(onProgress)onProgress(i,syms.length,sym);
+    try{
+      const q=await avGet({function:'GLOBAL_QUOTE',symbol:sym,datatype:'json'},force);
+      const g=q&&(q['Global Quote']||q['Global Quote - DATA DELAYED BY 15 MINUTES']);
+      const px=g&&parseFloat(g['05. price']||g['08. previous close']);
+      if(px>0)spot[sym]=px;
+      else errs.push(sym+': no price came back');
+    }catch(e){ errs.push(sym+': '+((e&&e.message)||'quote failed')); }
+    if(!needChain[sym])continue;
+    try{
+      const rows=await atOptFetchChainRows(sym,force);
+      if(rows&&rows.length){
+        expiries[sym]=[...new Set(rows.map(function(r){return r.expiration;}).filter(Boolean))].sort();
+        rows.forEach(function(r){
+          chain[atOptChainKey(sym,r.expiration,+r.strike,r.type)]=r;
+        });
+      }
+    }catch(e){ errs.push(sym+' chain: '+((e&&e.message)||'failed')); }
+  }
+  state.optProfSpot=spot; state.optChain=chain; state.optExpiries=expiries;
+  state.optProf=atOptProfEval(P,spot,new Date().toISOString().slice(0,10),chain,expiries);
+  state.optProfFetchedAt=new Date().toISOString();
+  state.optProfErrors=errs;
+  saveState();
+  try{ renderOptProf(); }catch(e){}
+  return {symbols:syms.length,errors:errs};
+}
+
+// The chain, with the same guard the SPY side uses: Alpha Vantage answers an
+// unentitled options request with a sample chain rather than an error, and
+// pricing a trade off strike 20 / mark 100.10 / expiry 2099-99-99 would be
+// worse than showing nothing.
+async function atOptFetchChainRows(sym,force){
+  const qs=new URLSearchParams();
+  qs.set('function','HISTORICAL_OPTIONS');
+  qs.set('symbol',String(sym||'').toUpperCase());
+  let text=await avViaProxy('HISTORICAL_OPTIONS',qs,!!force);
+  if(text===null){
+    const ak=((state.settings&&state.settings.avApiKey)||'').trim();
+    if(!ak)throw new Error('no API key');
+    const q2=new URLSearchParams(qs.toString());
+    q2.set('apikey',ak);
+    const r=await fetch('https://www.alphavantage.co/query?'+q2.toString(),{cache:'no-store'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    text=await r.text();
+  }
+  const j=JSON.parse(text);
+  const rows=(j&&j.data)||[];
+  const msg=(j&&(j.message||j.Information||j.Note||j['Error Message']))||'';
+  if(!rows.length)throw new Error(msg?String(msg).slice(0,120):'no chain returned');
+  if(typeof woLooksFake==='function'&&woLooksFake(rows,msg))
+    throw new Error('the plan returned its sample chain, not real contracts');
+  return rows;
+}
+
+// ── DECISIONS ────────────────────────────────────────────────────────────
+// The panel is a worklist, not a report. Without somewhere to record "no",
+// every alert comes back identical next week and the same ones get re-read.
+let optProfBusy=false;
+async function atOptProfRefresh(force){
+  if(optProfBusy)return;
+  const el=document.getElementById('optprof-status');
+  const show=function(t){ if(el)el.textContent=t; };
+  optProfBusy=true;
+  try{
+    const r=await atOptProfFetch(!!force,function(i,n,sym){
+      show('Pricing '+(i+1)+' of '+n+'\u2026 '+sym);
+    });
+    show(r.errors.length
+      ? (r.symbols-r.errors.length)+' of '+r.symbols+' priced \u00b7 '
+        +r.errors.length+' could not be fetched'
+      : 'All '+r.symbols+' priced from the board.');
+    if(r.errors.length)console.warn('[AT] option professor fetch',r.errors);
+  }catch(e){
+    show('Could not fetch: '+((e&&e.message)||'unknown error'));
+  }finally{ optProfBusy=false; try{renderOptProf();}catch(e){} }
+}
+function atOptProfKey(r){
+  return [r.ticker,r.level,r.expiry,(r.legs||[]).map(function(l){
+    return l.side+l.type+l.strike;}).join('_')].join('|');
+}
+function atOptProfDecide(key,verdict){
+  const d=state.optProfDecisions||(state.optProfDecisions={});
+  // Clicking the same verdict again clears it, so a mis-click is undone the
+  // same way it was made.
+  if(d[key]&&d[key].verdict===verdict)delete d[key];
+  else d[key]={verdict:verdict,at:new Date().toISOString().slice(0,10)};
+  saveState();
+  try{ renderOptProf(); }catch(e){}
+}
+// Send a row to the options entry form rather than retyping it. Only the
+// facts the alert actually carries are filled; nothing is invented, and the
+// trade is not logged until the user saves it themselves.
+function atOptProfPlan(key){
+  const E=state.optProf; if(!E)return;
+  const r=(E.rows||[]).filter(function(x){return atOptProfKey(x)===key;})[0];
+  if(!r)return;
+  const set=function(id,v){ const el=document.getElementById(id);
+    if(el&&v!=null&&v!=='')el.value=v; };
+  const lo=(r.legs||[]).filter(function(l){return l.side!=='short';})[0]||r.legs[0];
+  set('o-ticker',r.ticker);
+  set('o-expiry',r.expiry);
+  if(lo)set('o-strike',lo.strike);
+  set('o-date',new Date().toISOString().slice(0,10));
+  if(r.level===3&&r.live){
+    set('o-cost',fmt(r.live.debitFill,2));
+    if(r.live.longDelta!=null)set('o-delta',fmt(r.live.longDelta,2));
+    if(r.live.longIV!=null)set('o-iv',fmt(r.live.longIV*100,1));
+    if(r.live.longOI!=null)set('o-oi',r.live.longOI);
+  } else if(r.level===1&&r.premium){ set('o-cost',fmt(r.premium,2)); }
+  else if(r.level===2&&r.credit){ set('o-cost',fmt(r.credit,2)); }
+  set('o-setup',String(r.strategy||'').replace(/_/g,' '));
+  set('o-thesis','Option Professor '+(E.asOf||'')+' · Level '+r.level
+    +' · '+(r.legs||[]).map(function(l){
+      return (l.side==='short'?'short ':'long ')+l.strike+' '+l.type;}).join(' / '));
+  atGoTo('options','','options');
+  toast(r.ticker+' loaded into the options form — nothing is logged until you save it',
+    'ok',7000);
+}
+
 function atOptProfHtml(){
   const E=state.optProf;
   if(!E||!E.rows||!E.rows.length)return '';
-  const pct=function(v,dp){return v==null?'—':((v>=0?'':'')+fmt(v,dp==null?1:dp)+'%');};
-  const chip=function(t,c){return '<span style="font-size:9px;padding:1px 6px;border-radius:9px;'
-    +'border:1px solid '+c+';color:'+c+'">'+t+'</span>';};
-  const live=E.rows.filter(function(r){return !r.blocks.length;});
-  const dead=E.rows.filter(function(r){return r.blocks.length;});
+  const dec=state.optProfDecisions||{};
+  const view=state.optProfView||'open';
+  const pct=function(v,dp){return v==null?'—':fmt(v,dp==null?1:dp)+'%';};
+  const btn=function(label,onclick,on,title){
+    return '<button onclick="'+onclick+'" title="'+(title||'')+'" style="flex:0 0 auto;'
+      +'padding:1px 7px;border-radius:4px;font-size:10px;cursor:pointer;border:1px solid '
+      +(on?'var(--gold)':'var(--border2)')+';background:'+(on?'var(--gold)':'transparent')
+      +';color:'+(on?'#080E1C':'var(--fg2)')+'">'+label+'</button>';
+  };
   const row=function(r){
+    const k=atOptProfKey(r);
+    const v=(dec[k]||{}).verdict||'';
     const L=r.live;
+    const legs=(r.legs||[]).map(function(l){
+      return (l.side==='short'?'−':'+')+l.strike+l.type[0].toUpperCase();}).join(' ');
     const bits=[];
     if(r.level===2){
-      bits.push('short '+r.strike+' put');
       if(r.cushionPct!=null)bits.push(pct(r.cushionPct)+' below spot');
-      if(r.yieldPer30!=null)bits.push(fmt(r.yieldPer30,2)+'%/mo on $'
-        +fmt(r.capitalTied,0)+' tied up');
+      if(r.yieldPer30!=null)bits.push(fmt(r.yieldPer30,2)+'%/mo on $'+fmt(r.capitalTied,0));
     } else {
-      bits.push((r.legs||[]).map(function(l){
-        return (l.side==='short'?'-':'+')+l.strike+l.type[0].toUpperCase();}).join(' / '));
       if(r.movePer30!=null)bits.push('needs '+pct(r.movePer30)+'/mo');
+      if(r.breakeven!=null)bits.push('BE '+fmt(r.breakeven,2));
       if(r.rr!=null)bits.push('R:R '+fmt(r.rr,2)+':1');
     }
-    return '<div style="display:flex;gap:8px;align-items:baseline;padding:4px 0;'
-      +'border-top:1px solid var(--border);font-size:11px;flex-wrap:wrap">'
-      +'<span style="font-family:var(--mono);font-size:10px;color:var(--gold);width:28px;'
-        +'flex:0 0 28px">'+(r.score==null?'—':r.score)+'</span>'
-      +'<span style="font-weight:800;font-size:12px;width:52px;flex:0 0 52px">'+r.ticker+'</span>'
-      +'<span style="color:var(--fg3);width:62px;flex:0 0 62px;font-size:10px">L'+r.level
-        +' '+String(r.strategy).replace(/_/g,' ').replace('bull call spread','spread')
-        .replace('cash secured put','CSP')+'</span>'
-      +'<span style="font-family:var(--mono);font-size:10px;color:var(--fg3);width:84px;'
-        +'flex:0 0 84px">'+(r.expiry||'—')+'</span>'
-      +'<span style="flex:1 1 220px;color:var(--fg2);font-size:10px">'+bits.join(' · ')+'</span>'
-      +(L&&Math.abs(L.debitFill-r.debit)>=0.5
-        ? chip('alert $'+fmt(r.debit,2)+' → fills $'+fmt(L.debitFill,2),'var(--gold)'):'')
-      +(L&&L.callWinsAbove!=null
-        ? chip('long call beats it above $'+fmt(L.callWinsAbove,2),'var(--fg3)'):'')
+    if(r.spot==null)bits.push('<span style="color:var(--gold)">no price yet</span>');
+    return '<div style="display:flex;gap:7px;align-items:baseline;padding:4px 0;'
+      +'border-top:1px solid var(--border);font-size:11px;flex-wrap:wrap'
+      +(v==='pass'?';opacity:.45':'')+'">'
+      +'<span style="font-family:var(--mono);font-size:10px;color:var(--gold);width:26px;'
+        +'flex:0 0 26px">'+(r.score==null?'—':r.score)+'</span>'
+      +'<span style="font-weight:800;font-size:12px;width:50px;flex:0 0 50px">'+r.ticker+'</span>'
+      +'<span style="font-family:var(--mono);font-size:10px;color:var(--fg2);width:104px;'
+        +'flex:0 0 104px">'+legs+'</span>'
+      +'<span style="font-family:var(--mono);font-size:10px;color:var(--fg3);width:76px;'
+        +'flex:0 0 76px">'+(r.expiry||'—')+'</span>'
+      +'<span style="font-size:10px;color:var(--fg3);width:34px;flex:0 0 34px">'
+        +(r.dte!=null?r.dte+'d':'')+'</span>'
+      +'<span style="flex:1 1 180px;color:var(--fg2);font-size:10px">'+bits.join(' · ')+'</span>'
+      +btn('Plan','atOptProfPlan(\''+k+'\')',false,
+          'Load '+r.ticker+' into the options form — nothing is logged until you save')
+      +btn('Took it','atOptProfDecide(\''+k+'\',\'took\')',v==='took','Mark as entered')
+      +btn('Pass','atOptProfDecide(\''+k+'\',\'pass\')',v==='pass','Not this one — reversible')
       +(r.flags.length?('<span style="flex:1 1 100%;color:var(--gold);font-size:10px">'
         +r.flags.join(' · ')+'</span>'):'')
       +(r.blocks.length?('<span style="flex:1 1 100%;color:var(--red);font-size:10px">'
         +r.blocks.join(' · ')+'</span>'):'')
+      +(L&&L.callWinsAbove!=null?('<span style="flex:1 1 100%;color:var(--fg3);font-size:10px">'
+        +'a long '+r.legs[0].strike+' call instead costs $'+fmt(L.callCost*100,0)
+        +' and only beats this spread above $'+fmt(L.callWinsAbove,2)
+        +(r.spot?(' ('+pct((L.callWinsAbove-r.spot)/r.spot*100)+' away)'):'')+'</span>'):'')
     +'</div>';
   };
+  const decided=function(r){return (dec[atOptProfKey(r)]||{}).verdict||'';};
+  const VIEWS=[['open','To review'],['took','Taken'],['pass','Passed'],['all','All']];
+  const shown=E.rows.filter(function(r){
+    const v=decided(r);
+    return view==='all'?true:(view==='open'?!v:v===view);
+  });
+  const nOpen=E.rows.filter(function(r){return !decided(r);}).length;
+  const noPrice=E.rows.filter(function(r){return r.spot==null;}).length;
   let h='<details open style="border:1px solid var(--purple);border-radius:9px;'
     +'background:var(--s2);padding:8px 11px;margin:0 0 14px">'
     +'<summary style="cursor:pointer;font-size:11px;font-weight:800;letter-spacing:.03em;'
     +'color:var(--purple)">OPTION PROFESSOR — '+(E.asOf||'latest')
     +' <span style="font-family:var(--mono);color:var(--fg3);font-weight:600">'
-    +live.length+' playable'+(dead.length?(' · '+dead.length+' unplayable'):'')
-    +'</span></summary>'
-    +'<div style="font-size:10px;color:var(--fg3);line-height:1.5;margin:6px 0 2px">'
-    +'Ranked by the move required per 30 days to the nearest breakeven, so a small move '
-    +'in a fortnight does not outrank a bigger one with months to run. Spreads are '
-    +'re-priced from the chain where it is on hand: buying lifts the ask and selling '
-    +'hits the bid, and on a thin contract that gap is most of the edge.</div>'
-    +live.map(row).join('');
-  if(dead.length){
-    h+='<details style="margin-top:8px"><summary style="font-size:10px;font-weight:700;'
-      +'color:var(--red);cursor:pointer">'+dead.length+' cannot be played as printed</summary>'
-      +dead.map(row).join('')+'</details>';
+    +nOpen+' to review of '+E.rows.length
+    +(E.blocked?(' · '+E.blocked+' unplayable'):'')+'</span></summary>'
+    +'<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin:7px 0 3px">'
+    +VIEWS.map(function(v){
+      const n=v[0]==='all'?E.rows.length
+        :E.rows.filter(function(r){return v[0]==='open'?!decided(r):decided(r)===v[0];}).length;
+      return btn(v[1]+' '+n,'state.optProfView=\''+v[0]+'\';saveState();renderOptProf()',
+        view===v[0],'');
+    }).join('')
+    +'<span style="margin-left:auto;display:flex;gap:6px;align-items:center">'
+    +'<span id="optprof-status" style="font-size:10px;color:var(--fg3)">'
+      +(state.optProfFetchedAt?('priced '+String(state.optProfFetchedAt).slice(0,10))
+        :(noPrice?(noPrice+' rows have no price yet'):''))+'</span>'
+    +btn('Fetch prices &amp; chains','atOptProfRefresh(true)',false,
+      'One quote per name, plus the chain for every spread and put')
+    +'</span></div>'
+    +'<div style="font-size:10px;color:var(--fg3);line-height:1.5;margin:0 0 2px">'
+    +'Ranked by the move needed per 30 days to the nearest breakeven, so a small move in '
+    +'a fortnight does not outrank a bigger one with months to run. Spreads are re-priced '
+    +'at the fill — buying lifts the ask, selling hits the bid — which on a thin '
+    +'contract is most of the edge. Nothing here is logged as a trade until you save it.'
+    +'</div>';
+  h+= shown.length ? shown.map(row).join('')
+    : '<div style="font-size:11px;color:var(--fg3);padding:8px 0">Nothing in this view.</div>';
+  if(state.optProfErrors&&state.optProfErrors.length){
+    h+='<details style="margin-top:8px"><summary style="font-size:10px;color:var(--gold);'
+      +'cursor:pointer">'+state.optProfErrors.length+' could not be priced</summary>'
+      +'<div style="font-size:10px;color:var(--fg3);padding:4px 0">'
+      +state.optProfErrors.join('<br>')+'</div></details>';
   }
   return h+'</details>';
 }
@@ -14440,8 +14628,14 @@ function oreParseAlerts(){
           if(t&&p.qty>0&&p.value>0&&spot[t]==null)spot[t]=p.value/p.qty;
         });
       });
+      state.optProfParsed=P;
+      state.optProfSpot=spot;
       state.optProf=atOptProfEval(P,spot,new Date().toISOString().slice(0,10),
-        state.optChain||null);
+        state.optChain||null,state.optExpiries||null);
+      // A fresh alert supersedes the last one's verdicts: last week's "pass"
+      // is not a judgement on this week's strikes.
+      state.optProfDecisions={};
+      state.optProfErrors=[]; state.optProfFetchedAt='';
       saveState();
       const n=P.level1.length+P.level2.length+P.level3.length;
       const bad=state.optProf.blocked;
