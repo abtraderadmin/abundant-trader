@@ -15223,7 +15223,21 @@ function oreRenderQueue(){
   // mean something different in a tape the writer calls bearish than in one
   // they call constructive, and that context used to be discarded on paste.
   var ov=state.oreLastOverview;
-  var html=(ov?('<div style="margin-bottom:11px;padding:9px 11px;border-radius:8px;border:1px solid var(--border);background:var(--s2)">'
+  // What the screen wants, said once, above everything. Sixteen dense cards
+  // with three buttons each do not explain themselves, and the user should
+  // not have to be told in conversation what a screen is asking for.
+  var _needN=(q||[]).filter(function(x){return x&&!x.isDuplicate;}).length;
+  var html='<div style="margin-bottom:11px;padding:10px 12px;border-radius:8px;'
+    +'border:1px solid var(--border);background:var(--s2);font-size:12px;line-height:1.7">'
+    +'<b style="color:var(--gold)">'+(_needN
+        ? (_needN+' need'+(_needN===1?'s':'')+' a decision.')
+        : 'Nothing here needs a decision \u2014 all of these are already filed.')
+      +'</b> Nothing below is live; no order is placed from this screen.<br>'
+    +'<b style="color:var(--blue)">Watchlist</b> = track it and tell me when it triggers. '
+    +'<b style="color:var(--green)">Buy</b> = I already bought this at my broker. '
+    +'<b style="color:var(--red)">Reject</b> = stop showing me this one.'
+    +'</div>'
+    +(ov?('<div style="margin-bottom:11px;padding:9px 11px;border-radius:8px;border:1px solid var(--border);background:var(--s2)">'
       +'<div style="font-size:11px;font-weight:800;color:'
         +(ov.bias==='bearish'?'var(--red)':(ov.bias==='bullish'?'var(--green)':'var(--gold)'))
         +'">Market overview — '+ov.bias+(ov.dated?(' · '+ov.dated):'')+'</div>'
@@ -15256,15 +15270,25 @@ function oreRenderQueue(){
   // which group a row was in. Three bands, with everything that is not
   // actionable now folded away.
   var BANDS=[
-    {max:2,id:'ready', title:'Ready for entry',
-     note:'armed, nearest the trigger first', open:true},
+    {max:2,id:'ready', title:'Needs a decision from you',
+     note:'new to you \u2014 nearest the trigger first', open:true},
     {max:5,id:'moved', title:'Moved past the entry',
-     note:'the level has already gone — the stated entry is historical', open:false},
+     note:'the level has already gone \u2014 the stated entry is historical', open:false},
     {max:9,id:'nogo',  title:'Not tradeable as written',
-     note:'levels that cannot describe a trade, or ideas the source dropped', open:false}
+     note:'levels that cannot describe a trade, or ideas the source dropped', open:false},
+    // Rows the user has already ruled on in a previous import are the bulk of
+    // a re-run and need nothing. Left in the open list they bury the handful
+    // that do, and the screen becomes a scroll with no decision in it.
+    {max:99,id:'filed', title:'Already filed \u2014 nothing to do',
+     note:'already on the watchlist, bought, or rejected before', open:false}
   ];
-  var _band=function(it){var r=oreQueueRank(it);
-    for(var b=0;b<BANDS.length;b++)if(r<=BANDS[b].max)return BANDS[b].id;
+  var _band=function(it){
+    if(it&&it.isDuplicate)return 'filed';
+    var r=oreQueueRank(it);
+    for(var b=0;b<BANDS.length;b++){
+      if(BANDS[b].id==='filed')continue;
+      if(r<=BANDS[b].max)return BANDS[b].id;
+    }
     return 'nogo';};
   var _rows={}; BANDS.forEach(function(b){_rows[b.id]=[];});
   oreQueueSorted().forEach(function(it){_rows[_band(it)].push(it);});

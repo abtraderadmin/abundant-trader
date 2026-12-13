@@ -210,7 +210,7 @@ function banded(){
 t('three bands, in the order you work them',()=>{
   const b=banded();
   assert.strictEqual(b.length,3,'got: '+b.map(x=>x.title).join(' | '));
-  assert.match(b[0].title,/Ready for entry/);
+  assert.match(b[0].title,/Needs a decision/);
   assert.match(b[1].title,/Moved past the entry/);
   assert.match(b[2].title,/Not tradeable/);
 });
