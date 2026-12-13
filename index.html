@@ -13755,7 +13755,10 @@ function atOptProfHtml(){
   });
   const nOpen=E.rows.filter(function(r){return !decided(r);}).length;
   const noPrice=E.rows.filter(function(r){return r.spot==null;}).length;
-  let h='<details open style="border:1px solid var(--purple);border-radius:9px;'
+  const oppOpen=atRollupOpen('opt-prof-panel',true);
+  let h='<details '+(oppOpen?'open ':'')
+    +'ontoggle="atRollupToggle(\'opt-prof-panel\',this)" '
+    +'style="border:1px solid var(--purple);border-radius:9px;'
     +'background:var(--s2);padding:8px 11px;margin:0 0 14px">'
     +'<summary style="cursor:pointer;font-size:11px;font-weight:800;letter-spacing:.03em;'
     +'color:var(--purple)">OPTION PROFESSOR — '+(E.asOf||'latest')
@@ -14196,7 +14199,15 @@ function atFoolConvictionHtml(){
   };
   // The whole board collapses. It is the first thing on the screen because it
   // decides what gets bought, but it is not the only thing on the screen.
-  let h='<details open style="border:1px solid var(--gold);border-radius:9px;'
+  // Hardcoded `open` meant every render reopened it. The board sits above the
+  // watchlist, so closing it and then touching any filter put the whole thing
+  // back in front of the list the user was trying to read -- and a re-render
+  // happens on almost every click here. The choice is remembered now, and
+  // toggling writes it back.
+  const boardOpen=atRollupOpen('wl-fool-board',true);
+  let h='<details '+(boardOpen?'open ':'')
+    +'ontoggle="atRollupToggle(\'wl-fool-board\',this)" '
+    +'style="border:1px solid var(--gold);border-radius:9px;'
     +'background:var(--s2);padding:8px 11px;margin-bottom:11px">'
     +'<summary style="cursor:pointer;font-size:11px;font-weight:800;letter-spacing:.03em;'
     +'color:var(--gold);outline:none">MOTLEY FOOL — WHERE THE SERVICES AGREE '
@@ -15224,6 +15235,14 @@ function oreRenderQueue(){
     +((_rb&&_rb.ceiling)?(' Capital ceiling '+money(_rb.ceiling,0)+' a position.'):'')
     +' Entry and share count are editable; everything else recomputes.</div>'
     +'<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-bottom:12px">'
+      +(atQueueRowsWithLevels().length
+        ? ('<button onclick="atQueueCommitLevels()" style="font-size:11px;font-weight:700;'
+          +'padding:5px 11px;border-radius:7px;border:1px solid var(--green);'
+          +'background:var(--green);color:#071A10;cursor:pointer;margin-right:7px" '
+          +'title="These already carry an entry, stop and target \u2014 they do not need '
+          +'the chart read to be actionable">\u2713 Add all '+atQueueRowsWithLevels().length
+          +' with levels to the watchlist</button>')
+        : '')
       +'<button onclick="oreQueuePriceRun()" style="font-size:11px;font-weight:700;padding:5px 11px;border-radius:7px;'
         +'border:1px solid var(--blue);background:var(--s2);color:var(--blue);cursor:pointer">Get live prices</button>'
       +'<span id="imp-price-msg" style="font-size:11px;color:var(--fg3)"></span>'
@@ -15266,6 +15285,90 @@ function oreRenderQueue(){
 
   table.innerHTML=html;
   if(typeof oreUpdateSelInfo==='function'){try{oreUpdateSelInfo();}catch(e){}}
+}
+
+// ── ADDING A WHOLE IMPORT AT ONCE ────────────────────────────────────────
+// The queue analyses one row at a time, which is right for a source that
+// publishes no levels: there is nothing to act on until the chart has been
+// read. Acorn and MBG publish entry, stop and target themselves, so the pass
+// buys nothing and costs a click per row — and an import of a dozen setups
+// that nobody wants to click through twelve times simply never reaches the
+// watchlist. That is not a row being rejected; it is a row that was never
+// added, and from the watchlist the two look identical.
+//
+// So rows arriving with a full plan can be committed together. They still go
+// through the same coherence gate the analyser applies: a stop on the wrong
+// side of entry is refused here exactly as it is there, because a bulk path
+// that skips the checks is how bad plans get in at scale.
+function atQueueRowsWithLevels(){
+  return (state.oreQueue||[]).filter(function(q){
+    if(!q||q.status==='added'||q.addAnyway===false&&q.isDuplicate)return false;
+    return q.entry>0&&q.stop>0&&(q.target1>0||q.target2>0);
+  });
+}
+function atQueueCommitLevels(){
+  const rows=atQueueRowsWithLevels();
+  if(!rows.length){ toast('Nothing in the queue carries a full entry, stop and target.',
+    'warn',6000); return; }
+  if(!Array.isArray(state.discoveries))state.discoveries=[];
+  const maxLoss=atRiskBudget().budget||200;
+  let added=0,updated=0; const refused=[];
+  rows.forEach(function(q){
+    const sym=String(q.ticker||'').toUpperCase(); if(!sym)return;
+    const dir=String(q.direction||'LONG').toUpperCase();
+    const target=(q.target2>0?q.target2:q.target1);
+    // The same gate the analyser uses. A plan that contradicts itself is
+    // refused on this path too, and the reason is reported rather than the
+    // row being dropped silently.
+    const fault=(typeof atPlanFault==='function')
+      ? atPlanFault(dir,q.entry,q.stop,target) : null;
+    if(fault){ refused.push(sym+': '+fault); return; }
+    const risk=Math.abs(q.entry-q.stop);
+    const rr=(typeof oreRR==='function')?oreRR(q.entry,q.stop,target):null;
+    let prior=null,at=-1;
+    for(let i=0;i<state.discoveries.length;i++){
+      const d=state.discoveries[i];
+      if(!d||d.deleted)continue;
+      if(String(d.ticker||'').toUpperCase()!==sym)continue;
+      if(String(d.source||'')!==String(q.source||''))continue;
+      prior=d; at=i; break;
+    }
+    const rec={
+      id:(prior&&prior.id!=null)?prior.id:(Date.now()+Math.floor(Math.random()*1000)),
+      ticker:sym,
+      price:(q.livePrice!=null?q.livePrice:(prior?prior.price:null)),
+      livePrice:(q.livePrice!=null?q.livePrice:(prior?prior.livePrice:null)),
+      analysisDate:new Date().toISOString().slice(0,10),
+      firstSeen:(prior&&prior.firstSeen)||new Date().toISOString().slice(0,10),
+      condition:q.indicators||'', setup:q.pattern||q.special||'',
+      support:null, resistance:null,
+      source:q.source||'acorn_setups', ruleset:(q.ruleset||null),
+      direction:dir, entry:q.entry, stop:q.stop, target:target,
+      stockScenario:{entry:q.entry,stop:q.stop,target:target,
+        target1:(q.target1>0?q.target1:null),target2:(q.target2>0?q.target2:null)},
+      shares:(risk>0?Math.floor(maxLoss/risk):null),
+      rr:rr, totalRisk:(risk>0?Math.floor(maxLoss/risk)*risk:null),
+      // A rejected idea stays rejected through a re-import: a service
+      // re-listing something is not the user changing their mind about it.
+      routeDecision:(prior&&atFoolRejected(prior))?'rejected':'watch',
+      status:(prior&&atFoolRejected(prior))?'rejected':'watch',
+      alertDate:q.alertDate||'', earnings:q.earnings||'',
+      note:q.headerNote||q.entryText||''
+    };
+    if(at>=0){ state.discoveries.splice(at,1); updated++; } else { added++; }
+    state.discoveries.unshift(rec);
+    q.status='added';
+  });
+  saveState();
+  try{ renderDiscoveries(); }catch(e){}
+  try{ oreRenderQueue(); }catch(e){}
+  try{ if(typeof watchlistRender==='function')watchlistRender(); }catch(e){}
+  const msg=added+' added, '+updated+' updated'
+    +(refused.length?(' · '+refused.length+' refused'):'');
+  toast('Watchlist: '+msg+(refused.length?(' — '+refused[0]):''),
+    refused.length?'warn':'ok',9000);
+  if(refused.length)console.warn('[AT] queue commit refused:',refused);
+  return {added:added,updated:updated,refused:refused};
 }
 
 function oreQueueCheck(i, checked){
