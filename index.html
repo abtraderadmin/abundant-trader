@@ -4265,11 +4265,17 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
   // so it honours the same rule. Performance is where everything is counted.
   const scoped=closed.filter(t=>inScope(t)&&onLive(t));
   const statBase=cashOn?scoped.filter(t=>!excludedSet.has(t.account)&&t.account!=='Paper Trade'):scoped;
+  // Money counts; the trade count does not. A broker adjustment is a session
+  // total standing in for trades that were never imported -- real P/L, but one
+  // row where there were several, with no entry, exit or direction. Counting
+  // it as a trade would put a fabricated win rate and average win on the
+  // screen, so it is in the net and out of everything measured per trade.
   const statNet=statBase.reduce((s,t)=>s+t.netPL,0);
-  const wins=statBase.filter(t=>t.netPL>0);
-  const wr=statBase.length?wins.length/statBase.length*100:0;
+  const statRated=statBase.filter(t=>!atIsBrokerAdj(t));
+  const wins=statRated.filter(t=>t.netPL>0);
+  const wr=statRated.length?wins.length/statRated.length*100:0;
   const avgW=wins.length?wins.reduce((s,t)=>s+t.netPL,0)/wins.length:0;
-  const losses=statBase.filter(t=>t.netPL<=0);
+  const losses=statRated.filter(t=>t.netPL<=0);
   const avgL=losses.length?losses.reduce((s,t)=>s+t.netPL,0)/losses.length:0;
   // Profit factor is gross profit divided by gross loss. This used to compute
   // |avgWin / avgLoss|, which is the PAYOFF RATIO -- a different statistic
@@ -4633,10 +4639,12 @@ function renderPerf(){
   if(!allClosed.length){el.innerHTML=`<div class="empty-state"><div class="empty-icon">📊</div><div class="empty-text">No closed trades yet</div><div class="empty-sub">Log trades with an exit price to see performance.</div></div>`;return;}
 
   function modStats(trades){
-    const wins=trades.filter(t=>t.netPL>0),losses=trades.filter(t=>t.netPL<=0);
+    // Same rule as the ribbon: adjustments carry money, not a tradeable record.
+    const rated=trades.filter(t=>!atIsBrokerAdj(t));
+    const wins=rated.filter(t=>t.netPL>0),losses=rated.filter(t=>t.netPL<=0);
     const totalNet=trades.reduce((s,t)=>s+t.netPL,0);
     const totalFees=trades.reduce((s,t)=>s+(t.feesActual||0),0);
-    const wr=trades.length?wins.length/trades.length*100:0;
+    const wr=rated.length?wins.length/rated.length*100:0;
     const avgW=wins.length?wins.reduce((s,t)=>s+t.netPL,0)/wins.length:0;
     const avgL=losses.length?losses.reduce((s,t)=>s+t.netPL,0)/losses.length:0;
     // Profit factor is gross profit divided by gross loss. This used to compute
@@ -4684,7 +4692,7 @@ function renderPerf(){
     const rulesN=trades.filter(t=>t.rulesFollowed==='no').length;
     const rulesP=trades.filter(t=>t.rulesFollowed==='partial').length;
     const rulesAnswered=rulesY+rulesN+rulesP;
-    const rulesBlank=trades.length-rulesAnswered;
+    const rulesBlank=rated.length-rulesAnswered;  // an adjustment has no rules to follow
     const comp=rulesAnswered?((rulesY+rulesP*0.5)/rulesAnswered*100):0;
     return{totalNet,totalFees,wr,avgW,avgL,pf,grossW,grossL,maxW,maxL,avgRR,comp,
       rulesY,rulesN,rulesP,rulesAnswered,rulesBlank,
@@ -18501,13 +18509,56 @@ function paOrdConfirm(fileAcct,target,mode){
     }));
     added++;
   });
+  // A session repaired by hand from the broker's own figures is a stand-in
+  // for trades that were never imported. The moment the real trades arrive,
+  // that stand-in is a second copy of the same money. Retiring it here is the
+  // only place that can be done safely, because this is the only moment both
+  // are in view.
+  const cleared=atRetireAdjustments(atAcctNameTarget(target),rows);
   saveState();
   window._paOrdPending=null;
   try{renderAll();}catch(e){}
   try{paOrdRender();}catch(e){}
   alert('Imported '+added+' trade'+(added!==1?'s':'')+' to '+target
     +(skipped?('\n'+skipped+' already present, left alone.'):'')
+    +(cleared.length?('\n\n'+cleared.length+' broker adjustment'
+       +(cleared.length!==1?'s':'')+' removed, now that the real trades are in: '
+       +cleared.join(', ')+'.'):'')
     +'\nNet $'+fmt(total,2));
+}
+
+// ── Broker adjustments ──────────────────────────────────────────────────
+// A session the exports never carried can be filled in from the figure the
+// broker's own dashboard states. It reconciles the account, and it is not a
+// trade: it has no entry, no exit, no direction and no fill detail, so it
+// must not be graded, counted in a win rate, or mistaken later for something
+// that was actually traded.
+function atIsBrokerAdj(t){
+  return !!(t&&(t.brokerAdjustment===true||t.status==='adjustment'));
+}
+// Real trades arriving for a session that currently holds an adjustment make
+// the adjustment a duplicate of the same money. Remove it, and say which.
+function atRetireAdjustments(account,incoming){
+  if(!Array.isArray(state.trades))return [];
+  const acct=String(account||'').trim();
+  const days={};
+  (incoming||[]).forEach(function(t){
+    const d=(typeof atTradeDay==='function')
+      ? atTradeDay({module:'futures',date:t.date,entryTime:t.entryTime})
+      : String(t.date||'').slice(0,10);
+    if(d)days[d]=1;
+  });
+  const gone=[];
+  state.trades=(state.trades||[]).filter(function(e){
+    if(!atIsBrokerAdj(e))return true;
+    if(e.module!=='futures')return true;
+    if(String(e.account||'').trim()!==acct)return true;
+    const d=(typeof atTradeDay==='function')?atTradeDay(e):String(e.date||'').slice(0,10);
+    if(!days[d])return true;
+    gone.push(d);
+    return false;
+  });
+  return gone;
 }
 
 function paOrdDismiss(){ window._paOrdPending=null; paOrdRender(); }
