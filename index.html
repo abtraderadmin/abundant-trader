@@ -16622,7 +16622,7 @@ function spyGLPreview(){
         +'</div>';
       }).join('')
       +'<div style="font-size:11px;color:var(--fg3);margin-top:6px;line-height:1.55">These are stock sales or options held past the session, so they go to their own modules rather than into a SPY day row.</div>'
-      +(freshO?'<button onclick="spyGLConfirmOthers()" style="margin-top:7px;padding:5px 12px;border-radius:6px;border:1px solid rgba(245,166,35,.4);background:var(--gold-bg);color:var(--gold);font-size:11px;font-weight:700;cursor:pointer">Import '+freshO+' separately</button>':'<div style="font-size:11px;color:var(--fg3);margin-top:5px">All already in the journal.</div>')
+      +(freshO?'':'<div style="font-size:11px;color:var(--fg3);margin-top:5px">All already in the journal.</div>')
       +'</div>';
   }
   out.innerHTML=rowsHtml
@@ -16638,11 +16638,32 @@ function spyGLPreview(){
       +'<br>These figures are already net of commissions.'
     +'</div>'
     +(mismatch?'<div style="margin-top:7px;font-size:11px;color:var(--red);line-height:1.6">⚠ '+mismatch+' session'+(mismatch!==1?'s':'')+' already in the app disagree'+(mismatch===1?'s':'')+' with the broker. The broker is right — these were built by pairing raw fills. Correcting keeps your notes, grade and emotion.</div>':'')
-    +'<div style="margin-top:9px;display:flex;gap:7px;flex-wrap:wrap">'
-    +(fresh?'<button onclick="spyGLConfirm()" style="padding:6px 13px;border-radius:6px;border:1px solid rgba(34,197,94,.4);background:rgba(34,197,94,.12);color:var(--green);font-size:11px;font-weight:700;cursor:pointer">Import '+fresh+' session'+(fresh!==1?'s':'')+'</button>':'')
-    +(mismatch?'<button onclick="spyGLRepair()" style="padding:6px 13px;border-radius:6px;border:1px solid rgba(244,63,94,.4);background:rgba(244,63,94,.1);color:var(--red);font-size:11px;font-weight:700;cursor:pointer">Correct '+mismatch+' to match the broker</button>':'')
-    +'</div>'
-    +othersHtml;
+    +othersHtml
+    // One button for the whole file. The three below it still exist for a
+    // part at a time, but nobody has to find that out by watching the box
+    // refuse to clear.
+    +(function(){
+      const pl=spyGLPlan(), words=spyGLPlanWords(pl);
+      if(!pl.total)return '<div style="margin-top:10px;font-size:11px;color:var(--fg3)">'
+        +'Nothing in this file is outstanding \u2014 every session and position in it '
+        +'is already in the journal and agrees with the broker.</div>';
+      return '<div style="margin-top:11px;padding-top:9px;border-top:1px solid var(--border)">'
+        +'<button onclick="spyGLApplyAll()" style="padding:8px 15px;border-radius:7px;'
+          +'border:1px solid var(--green);background:var(--green);color:#071A10;'
+          +'font-size:12px;font-weight:800;cursor:pointer">Apply everything in this file'
+          +' \u2014 '+pl.total+' item'+(pl.total!==1?'s':'')+'</button>'
+        +'<div style="margin-top:6px;font-size:11px;color:var(--fg3);line-height:1.65">'
+          +'This will '+words.join(', then ')+'. One pass \u2014 the file is finished '
+          +'with afterwards.</div>'
+        +'<details style="margin-top:8px">'
+          +'<summary style="font-size:11px;color:var(--fg3);cursor:pointer">'
+          +'or do one part at a time</summary>'
+          +'<div style="margin-top:7px;display:flex;gap:7px;flex-wrap:wrap">'
+          +(pl.fresh.length?'<button onclick="spyGLConfirm()" style="padding:5px 11px;border-radius:6px;border:1px solid rgba(34,197,94,.4);background:rgba(34,197,94,.12);color:var(--green);font-size:11px;font-weight:700;cursor:pointer">Import '+pl.fresh.length+' session'+(pl.fresh.length!==1?'s':'')+'</button>':'')
+          +(pl.off.length?'<button onclick="spyGLRepair()" style="padding:5px 11px;border-radius:6px;border:1px solid rgba(244,63,94,.4);background:rgba(244,63,94,.1);color:var(--red);font-size:11px;font-weight:700;cursor:pointer">Correct '+pl.off.length+' to match the broker</button>':'')
+          +(pl.others.length?'<button onclick="spyGLConfirmOthers()" style="padding:5px 11px;border-radius:6px;border:1px solid rgba(245,166,35,.4);background:var(--gold-bg);color:var(--gold);font-size:11px;font-weight:700;cursor:pointer">File '+pl.others.length+' stock / swing position'+(pl.others.length!==1?'s':'')+'</button>':'')
+          +'</div></details></div>';
+    })();
 }
 
 function spyGLConfirm(){
@@ -16651,9 +16672,19 @@ function spyGLConfirm(){
   if(!acct){toast('Enter the account name first — exactly as E*TRADE writes it.','warn',8000);return;}
   const add=days.filter(d=>!d._dup);
   if(!add.length){toast('Nothing new to import.','warn');return;}
+  spyGLApplyFresh(add,acct);
+  saveState();
+  try{renderAll();}catch(e){}
+  spyGLSettle(add.length+' SPY session'+(add.length!==1?'s':'')+' imported into '+acct);
+  toast('\u2713 Imported '+add.length+' SPY session'+(add.length!==1?'s':'')+' into '+acct,'ok',9000);
+}
+
+// Writes the new SPY sessions. No save, no render, no settle: the callers
+// decide when the file is finished with.
+function spyGLApplyFresh(add,acct){
   if(!state.trades)state.trades=[];
   const now=Date.now();
-  add.forEach((d,i)=>{
+  (add||[]).forEach((d,i)=>{
     state.trades.unshift(atAttachLevels({
       id:(now+i).toString(36),module:'spy_day',
       date:d.date,account:atAcctNameTarget(acct),
@@ -16667,10 +16698,6 @@ function spyGLConfirm(){
       lesson:'',importedFromGL:true,
     }));
   });
-  saveState();
-  try{renderAll();}catch(e){}
-  spyGLSettle(add.length+' SPY session'+(add.length!==1?'s':'')+' imported into '+acct);
-  toast('✓ Imported '+add.length+' SPY session'+(add.length!==1?'s':'')+' into '+acct,'ok',9000);
 }
 
 // Empties the staging box. A finished export left sitting in the textarea is
@@ -16711,7 +16738,17 @@ function spyGLRepair(){
     'Total change to recorded P/L: '+(net>=0?'+':'')+net.toFixed(2)+'\n\n'+
     'Your grade, emotion, notes and lesson on each session are kept.'
   ))return;
-  days.forEach(d=>{
+  spyGLApplyRepairs(days);
+  saveState();
+  try{renderAll();}catch(e){}
+  spyGLSettle(days.length+' session'+(days.length!==1?'s':'')+' corrected to the broker figures');
+  toast('\u2713 '+days.length+' session'+(days.length!==1?'s':'')+' corrected \u2014 P/L moved '+(net>=0?'+':'')+net.toFixed(2),'ok',10000);
+}
+
+// The correction itself, with no confirm, no save and no render, so the
+// one-pass path can run it as one step of several.
+function spyGLApplyRepairs(days){
+  (days||[]).forEach(d=>{
     const t=(state.trades||[]).find(x=>x.id===d._id);
     if(!t)return;
     t.netPL=d.netPL;
@@ -16723,10 +16760,6 @@ function spyGLRepair(){
     t.correctedFromGL=new Date().toISOString().slice(0,10);
     t.thesis=(t.thesis||'')+' [corrected to broker Gains & Losses '+t.correctedFromGL+']';
   });
-  saveState();
-  try{renderAll();}catch(e){}
-  spyGLSettle(days.length+' session'+(days.length!==1?'s':'')+' corrected to the broker figures');
-  toast('✓ '+days.length+' session'+(days.length!==1?'s':'')+' corrected — P/L moved '+(net>=0?'+':'')+net.toFixed(2),'ok',10000);
 }
 
 // Stock sales and swing options from the same export, logged to their own
@@ -16736,9 +16769,18 @@ function spyGLConfirmOthers(){
   if(!acct){toast('Pick the account first.','warn',7000);return;}
   const add=(window._spyGLOthers||[]).filter(o=>!o._dup);
   if(!add.length){toast('Nothing new to import.','warn');return;}
+  spyGLApplyOthers(add,acct);
+  saveState();
+  try{renderAll();}catch(e){}
+  spyGLSettle(add.length+' non-day position'+(add.length!==1?'s':'')+' imported into '+acct);
+  toast('\u2713 Imported '+add.length+' non-day position'+(add.length!==1?'s':'')+' into '+acct,'ok',9000);
+}
+
+// Writes the stock sales and swing options to their own modules.
+function spyGLApplyOthers(add,acct){
   if(!state.trades)state.trades=[];
   const now=Date.now();
-  add.forEach((o,i)=>{
+  (add||[]).forEach((o,i)=>{
     state.trades.unshift(atAttachLevels({
       id:(now+i).toString(36)+'g',module:o.module,
       date:o.date,account:atAcctNameTarget(acct),
@@ -16753,10 +16795,61 @@ function spyGLConfirmOthers(){
       lesson:'',importedFromGL:true,
     }));
   });
+}
+
+// \u2500\u2500 ONE FILE, ONE PASS \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// One export can hold three different things at once: sessions the app has
+// never seen, sessions it has but recorded wrongly, and positions that are
+// not day trades at all. Each had its own button, each button handled one of
+// the three and then re-rendered, and the only way to tell the work was
+// unfinished was that the box did not clear. So a single file took three
+// rounds and read, every time, as though the import had failed twice.
+//
+// Nothing about that was a judgement call. The file says what it contains;
+// applying all of it is one action.
+function spyGLPlan(){
+  const days=window._spyGLDays||[], others=window._spyGLOthers||[];
+  const fresh=days.filter(function(d){return !d._dup;});
+  const off=days.filter(function(d){return d._off&&d._id;});
+  const newO=others.filter(function(o){return !o._dup;});
+  let delta=0; off.forEach(function(d){delta+=d._delta;});
+  return{fresh:fresh,off:off,others:newO,
+    delta:parseFloat(delta.toFixed(2)),
+    total:fresh.length+off.length+newO.length};
+}
+
+function spyGLPlanWords(pl){
+  const bits=[];
+  if(pl.fresh.length)bits.push('import '+pl.fresh.length+' new SPY session'
+    +(pl.fresh.length!==1?'s':''));
+  if(pl.off.length)bits.push('correct '+pl.off.length+' session'
+    +(pl.off.length!==1?'s':'')+' to the broker\u2019s figures ('
+    +(pl.delta>=0?'+':'')+fmt(pl.delta,2)+')');
+  if(pl.others.length)bits.push('file '+pl.others.length
+    +' stock / swing position'+(pl.others.length!==1?'s':'')+' to its own module');
+  return bits;
+}
+
+function spyGLApplyAll(){
+  const acct=spyGLAcct();
+  if(!acct){toast('Enter the account name first \u2014 exactly as E*TRADE writes it.','warn',8000);return;}
+  const pl=spyGLPlan();
+  if(!pl.total){toast('Nothing left in this file to apply.','warn',6000);return;}
+  const words=spyGLPlanWords(pl);
+  if(!confirm('Apply everything in this file to '+acct+'?\n\n'
+    +words.map(function(w,i){return (i+1)+'. '+w.charAt(0).toUpperCase()+w.slice(1);}).join('\n')
+    +'\n\nGrades, emotions, notes and lessons already recorded are kept.'))return;
+  // Corrections first: they touch sessions that already exist, so doing them
+  // before anything is added keeps the duplicate check reading the same rows
+  // the preview read.
+  if(pl.off.length)spyGLApplyRepairs(pl.off);
+  if(pl.fresh.length)spyGLApplyFresh(pl.fresh,acct);
+  if(pl.others.length)spyGLApplyOthers(pl.others,acct);
   saveState();
   try{renderAll();}catch(e){}
-  spyGLSettle(add.length+' non-day position'+(add.length!==1?'s':'')+' imported into '+acct);
-  toast('✓ Imported '+add.length+' non-day position'+(add.length!==1?'s':'')+' into '+acct,'ok',9000);
+  const done=words.join(', ');
+  spyGLClear('Applied \u2014 '+done+'.');
+  toast('\u2713 '+done.charAt(0).toUpperCase()+done.slice(1)+'.','ok',11000);
 }
 
 async function spyGLFile(input){
