@@ -15647,13 +15647,39 @@ function parseOrdersCSV(e){
   reader.onload=function(ev){
     try{
       const text=ev.target.result;
+      // Two futures importers exist. This one reads a fills export with
+      // order_date / qty_done columns and pairs the fills itself; the PA
+      // importer reads the paired open/close export, which states direction,
+      // profit already net of commission, and the session date outright. The
+      // broker's current export is the second kind, so every file dropped
+      // here was refused as "missing required columns" while a parser that
+      // reads it perfectly sat behind a different button. Which importer a
+      // file needs is a property of the file, not a choice to put to the user.
+      if(typeof paOrdLooks==='function'&&paOrdLooks(text)){
+        const p=paOrdParse(text);
+        if(!p.trades.length){
+          showImportErr((p.warn&&p.warn.length?p.warn.join(' '):'')
+            +' No complete open/close pairs were found in that file.');
+          return;
+        }
+        window._paOrdPending=p;
+        try{paOrdRender();}catch(e){}
+        try{closeImportModal();}catch(e){}
+        toast('\u2713 Read as a paired orders export \u2014 '+p.trades.length
+          +' trade'+(p.trades.length!==1?'s':'')
+          +' ready to review in PA Orders, below the account cards.','ok',11000);
+        return;
+      }
       const lines=text.trim().split(/\r?\n/);
       if(lines.length<2){showImportErr('No data rows found.');return;}
       const header=lines[0].split(',').map(h=>h.trim());
       const col=name=>header.indexOf(name);
       const iDate=col('order_date'),iQty=col('qty_done'),iPrice=col('price_done');
       const iSym=col('symbol'),iTSym=col('trading_symbol'),iLastTime=col('last_time');
-      if(iDate<0||iQty<0||iPrice<0){showImportErr('CSV is missing required columns (order_date, qty_done, price_done). Is this an APEX order export?');return;}
+      if(iDate<0||iQty<0||iPrice<0){showImportErr('This file has none of the columns either futures importer knows. '
+        +'The fills export needs order_date, qty_done and price_done; the paired '
+        +'orders export needs mov_type, price_done and created_on. Found: '
+        +header.slice(0,12).join(', ')+'.');return;}
       // Parse rows
       const rows=[];
       for(let i=1;i<lines.length;i++){
