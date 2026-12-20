@@ -15642,7 +15642,7 @@ function parseOrdersCSV(e){
   document.getElementById('import-status').textContent='Parsing…';
   document.getElementById('import-preview').innerHTML='';
   document.getElementById('import-confirm-btn').disabled=true;
-  _importedTrades=[];
+  _importedTrades=[]; _importDropped=null;
   const reader=new FileReader();
   reader.onload=function(ev){
     try{
@@ -15724,6 +15724,12 @@ function parseOrdersCSV(e){
         }
       }
       if(!trades.length){showImportErr('Orders found but could not be paired into complete trades. Ensure sell orders match buy orders.');return;}
+      // A fill that never found its other side is dropped on the floor here,
+      // and used to be dropped in silence. When every fill of a session goes
+      // that way the whole day vanishes from the journal, the totals quietly
+      // stop matching the broker, and nothing anywhere says a day is missing.
+      // So the import now reports what it could not pair, by date.
+      _importDropped=futDroppedDays(rows,trades,longFills.concat(shortFills));
       _importedTrades=trades;
       renderImportPreview(trades);
       document.getElementById('import-confirm-btn').disabled=false;
@@ -15731,6 +15737,59 @@ function parseOrdersCSV(e){
     }catch(err){showImportErr('Parse error: '+err.message);}
   };
   reader.readAsText(file);
+}
+
+// Which session days the file carried fills for, and which of those came out
+// the other side as trades. A day in the first list and not the second is a
+// day the pairing lost.
+let _importDropped=null;
+function futDroppedDays(rows,trades,leftover){
+  const day=function(d){return d.toLocaleDateString('en-CA');};
+  const fillDays={}, tradeDays={};
+  (rows||[]).forEach(function(r){
+    const k=day(r.date); if(!fillDays[k])fillDays[k]={fills:0,contracts:0};
+    fillDays[k].fills++; fillDays[k].contracts+=Math.abs(r.qty||0);
+  });
+  (trades||[]).forEach(function(t){tradeDays[t.date]=(tradeDays[t.date]||0)+1;});
+  const lost=Object.keys(fillDays).filter(function(k){return !tradeDays[k];}).sort();
+  const open={};
+  (leftover||[]).forEach(function(f){
+    const k=day(f.date); open[k]=(open[k]||0)+Math.abs(f.qty||0);
+  });
+  return{lostDays:lost.map(function(k){
+      return{date:k,fills:fillDays[k].fills,contracts:fillDays[k].contracts};}),
+    openByDay:open,
+    openTotal:Object.keys(open).reduce(function(x,k){return x+open[k];},0),
+    fillDayCount:Object.keys(fillDays).length,
+    tradeDayCount:Object.keys(tradeDays).length};
+}
+
+// The banner. Stated in the preview, before the import is confirmed, because
+// after it the missing day looks exactly like a day that was not traded.
+function futDroppedHtml(){
+  const d=_importDropped; if(!d)return '';
+  if(!d.lostDays.length&&!d.openTotal)return '';
+  let h='<div style="margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--red);'
+    +'background:rgba(244,63,94,.08);font-size:11px;line-height:1.65;color:var(--fg2)">';
+  if(d.lostDays.length){
+    h+='<b style="color:var(--red)">'+d.lostDays.length+' session'
+      +(d.lostDays.length!==1?'s':'')+' in this file produced no trade at all.</b> '
+      +'The fills are there; nothing paired them into a complete trade, so '
+      +(d.lostDays.length!==1?'these days':'this day')+' would import as if '
+      +(d.lostDays.length!==1?'they':'it')+' never happened:<ul style="margin:6px 0 0 16px;padding:0">'
+      +d.lostDays.map(function(x){return '<li style="font-family:var(--mono)">'+x.date
+        +' \u2014 '+x.fills+' fill'+(x.fills!==1?'s':'')+', '+x.contracts+' contracts</li>';}).join('')
+      +'</ul>';
+  }
+  if(d.openTotal){
+    h+=(d.lostDays.length?'<div style="margin-top:7px">':'<b style="color:var(--red)">')
+      +d.openTotal+' contract'+(d.openTotal!==1?'s':'')+' never closed inside this file'
+      +(d.lostDays.length?'':'.</b>')
+      +' A position that opened in one export and closed in another cannot be '
+      +'paired from one file alone \u2014 export a range that covers both ends.'
+      +(d.lostDays.length?'</div>':'');
+  }
+  return h+'</div>';
 }
 
 function showImportErr(msg){
@@ -15780,7 +15839,7 @@ function renderImportPreview(trades){
     const tot=c*f;
     return 'Commissions of $'+f.toFixed(2)+' per contract will be applied on import — '+c+' contracts, $'+tot.toFixed(2)+' total. Net P/L after fees: <strong style="color:'+((total-tot)>=0?'var(--green)':'var(--red)')+'">$'+(total-tot).toFixed(2)+'</strong>.';
   })()}</div>`;
-  document.getElementById('import-preview').innerHTML=html;
+  document.getElementById('import-preview').innerHTML=html+futDroppedHtml();
 }
 
 function confirmImport(){
