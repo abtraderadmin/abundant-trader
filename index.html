@@ -16416,6 +16416,49 @@ function futFeeSettingsEl(){
 //      column is rounded and drifts a few cents a month; recomputing from lot
 //      cost and proceeds drifts the other way. Headers tie to the cent.
 //      Lot rows are still needed — they hold the dates, headers show "--".
+// The summary block above the details. It carries two figures the detail rows
+// cannot be made to yield: what the broker charged over the range, and the
+// loss it deferred under the wash-sale rule. Both were read past and dropped.
+// Realized P/L was still right -- that is why everything reconciled -- but a
+// deferred loss is a real tax position and commissions are a real cost, and
+// neither existed anywhere in the app.
+function spyGLSummary(text){
+  const lines=String(text||'').split(/\r?\n/);
+  const at=lines.findIndex(function(l){
+    return l.replace(/^\ufeff/,'').trim().indexOf('TAXABLE G&L SUMMARY')===0;});
+  if(at<0)return null;
+  // The row after the header. Columns: realized, short, long, deferred, fees.
+  const hd=(lines[at+1]||'').toLowerCase();
+  const c=oreCsvSplit(lines[at+2]||'');
+  if(!c.length)return null;
+  const num=function(x){var v=parseFloat(String(x||'').trim());return isFinite(v)?v:null;};
+  const ix=function(frag){
+    const h=oreCsvSplit(lines[at+1]||'').map(function(x){return String(x||'').toLowerCase();});
+    for(var j=0;j<h.length;j++)if(h[j].indexOf(frag)>=0)return j;
+    return -1;};
+  const iDef=ix('deferred'), iFee=ix('commission'), iReal=ix('total gain');
+  if(hd.indexOf('deferred')<0&&hd.indexOf('commission')<0)return null;
+  const out={
+    realized: iReal>=0?num(c[iReal]):null,
+    deferred: iDef>=0?num(c[iDef]):null,
+    fees:     iFee>=0?num(c[iFee]):null
+  };
+  // The search-criteria block states the range these figures cover. Without it
+  // two exports of different ranges would overwrite each other silently.
+  const sc=lines.findIndex(function(l){
+    return l.replace(/^\ufeff/,'').trim().indexOf('SEARCH CRITERIA')===0;});
+  if(sc>=0){
+    const r=oreCsvSplit(lines[sc+2]||'');
+    const iso=function(x){
+      const m=String(x||'').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      return m?(m[3]+'-'+m[1]+'-'+m[2]):null;};
+    out.from=iso(r[1]); out.to=iso(r[2]);
+  }
+  const g=String(text||'').match(/Generated at (.+)$/m);
+  if(g)out.generatedAt=g[1].trim();
+  return out;
+}
+
 function spyParseGL(text){
   const lines=String(text||'').split(/\r?\n/);
   let i=lines.findIndex(l=>l.replace(/^﻿/,'').trim().indexOf('TAXABLE G&L DETAILS')===0);
@@ -16433,7 +16476,11 @@ function spyParseGL(text){
       const qty=parseInt(c[1],10);
       const cost=parseFloat(c[4]), proc=parseFloat(c[7]), gain=parseFloat(c[8]);
       if(!isFinite(gain))continue;
-      cur={sym:c[0].trim(),qty:isFinite(qty)?qty:0,cost:cost,proceeds:proc,gain:gain,dates:{}};
+      // A wash sale shows gain .00 with the loss moved into this column. The
+      // position then looks like a flat trade, which it is not.
+      const defer=parseFloat(c[9]);
+      cur={sym:c[0].trim(),qty:isFinite(qty)?qty:0,cost:cost,proceeds:proc,gain:gain,
+           deferred:isFinite(defer)?defer:0,dates:{}};
       positions.push(cur);
       continue;
     }
@@ -16476,14 +16523,15 @@ function spyParseGL(text){
         entry:q?parseFloat((p.cost/(q*mult)).toFixed(4)):null,
         exitPrice:q?parseFloat((p.proceeds/(q*mult)).toFixed(4)):null,
         netPL:parseFloat(p.gain.toFixed(2)),
+        deferred:parseFloat((p.deferred||0).toFixed(2)),
         held:!!p.heldOvernight, raw:p.sym,
       });
       return;
     }
     if(ds.length===1){
       const d=ds[0];
-      if(!days[d])days[d]={date:d,qty:0,netPL:0,legs:[]};
-      days[d].qty+=p.qty; days[d].netPL+=p.gain;
+      if(!days[d])days[d]={date:d,qty:0,netPL:0,deferred:0,legs:[]};
+      days[d].qty+=p.qty; days[d].netPL+=p.gain; days[d].deferred+=(p.deferred||0);
       days[d].legs.push({sym:p.sym,qty:p.qty,pl:parseFloat(p.gain.toFixed(2))});
     } else {
       // A position closed across several sessions — split it by contracts, which
@@ -16492,8 +16540,9 @@ function spyParseGL(text){
       const totalQ=ds.reduce((s,d)=>s+p.dates[d],0)||1;
       ds.forEach(d=>{
         const share=p.gain*(p.dates[d]/totalQ);
-        if(!days[d])days[d]={date:d,qty:0,netPL:0,legs:[]};
+        if(!days[d])days[d]={date:d,qty:0,netPL:0,deferred:0,legs:[]};
         days[d].qty+=p.dates[d]; days[d].netPL+=share;
+        days[d].deferred+=((p.deferred||0)*(p.dates[d]/totalQ));
         days[d].legs.push({sym:p.sym+' (part)',qty:p.dates[d],pl:parseFloat(share.toFixed(2))});
       });
     }
@@ -16501,13 +16550,15 @@ function spyParseGL(text){
   const out=Object.keys(days).sort().map(d=>{
     const v=days[d];
     v.netPL=parseFloat(v.netPL.toFixed(2));
+    v.deferred=parseFloat((v.deferred||0).toFixed(2));
     const syms={};
     v.legs.forEach(l=>{const m=l.sym.match(/^([A-Z]+)/);if(m)syms[m[1]]=1;});
     v.symbol=Object.keys(syms).sort().join('/')||'SPY';
     return v;
   });
   others.sort((a,b)=>a.date<b.date?-1:1);
-  return{days:out,others:others,positions:positions.length,split:split,undated:undated};
+  return{days:out,others:others,positions:positions.length,split:split,undated:undated,
+         summary:spyGLSummary(text)};
 }
 
 // What kind of position is this line? The G&L export carries stocks, ETFs and
@@ -16599,6 +16650,7 @@ function spyGLPreview(){
   }).join('');
   window._spyGLDays=res.days;
   window._spyGLOthers=res.others||[];
+  window._spyGLSummary=res.summary||null;
   // Anything that is not a same-session index option is listed separately, so
   // a stock sale can never be filed as a day-trading session.
   let othersHtml='';
@@ -16636,6 +16688,22 @@ function spyGLPreview(){
         +'. Totalling '+(res.undated.reduce((s,u)=>s+u.gain,0)>=0?'+':'')+fmt(res.undated.reduce((s,u)=>s+u.gain,0),2)
         +'. Pull the export again with a date range that covers them, or add that day by hand.</span>'):'')
       +'<br>These figures are already net of commissions.'
+      // What the summary block states, which the detail rows cannot yield.
+      +(function(){
+        const sm=window._spyGLSummary; if(!sm)return '';
+        const bits=[];
+        if(sm.fees!=null&&sm.fees!==0)bits.push('<span style="color:var(--fg2)">'
+          +'Commissions &amp; fees over '+(sm.from||'?')+' \u2192 '+(sm.to||'?')
+          +': <strong>'+fmt(Math.abs(sm.fees),2)+'</strong></span>');
+        if(sm.deferred!=null&&sm.deferred!==0)bits.push('<span style="color:var(--gold)">'
+          +'Deferred loss (wash sale): <strong>'+(sm.deferred>=0?'':'\u2212')
+          +fmt(Math.abs(sm.deferred),2)+'</strong> \u2014 not in realized P/L, '
+          +'and carried into the replacement position\u2019s cost basis</span>');
+        if(sm.realized!=null)bits.push('<span style="color:var(--fg3)">'
+          +'Broker states realized '+(sm.realized>=0?'+':'\u2212')
+          +fmt(Math.abs(sm.realized),2)+'</span>');
+        return bits.length?('<br>'+bits.join('<br>')):'';
+      })()
     +'</div>'
     +(mismatch?'<div style="margin-top:7px;font-size:11px;color:var(--red);line-height:1.6">⚠ '+mismatch+' session'+(mismatch!==1?'s':'')+' already in the app disagree'+(mismatch===1?'s':'')+' with the broker. The broker is right — these were built by pairing raw fills. Correcting keeps your notes, grade and emotion.</div>':'')
     +othersHtml
@@ -16673,6 +16741,7 @@ function spyGLConfirm(){
   const add=days.filter(d=>!d._dup);
   if(!add.length){toast('Nothing new to import.','warn');return;}
   spyGLApplyFresh(add,acct);
+  spyGLSaveSummary(acct,window._spyGLSummary);
   saveState();
   try{renderAll();}catch(e){}
   spyGLSettle(add.length+' SPY session'+(add.length!==1?'s':'')+' imported into '+acct);
@@ -16691,6 +16760,9 @@ function spyGLApplyFresh(add,acct){
       symbol:d.symbol,ticker:d.symbol,direction:'MIXED',
       qty:d.qty,
       grossPL:d.netPL,netPL:d.netPL,feesActual:0,
+      // Realized P/L is net of commissions already; a deferred loss is not
+      // part of it and is carried alongside so the tax position is not lost.
+      deferredLoss:parseFloat((d.deferred||0).toFixed(2)),
       rr:0,regime:'',setup:'',
       emotion:'',grade:'',rulesFollowed:'',
       legs:d.legs,
@@ -16710,6 +16782,7 @@ function spyGLClear(msg){
   if(f){try{f.value='';}catch(e){}}
   window._spyGLDays=null;
   window._spyGLOthers=null;
+  window._spyGLSummary=null;
   if(out)out.innerHTML=msg
     ?'<div style="font-size:11px;color:var(--green);line-height:1.6">✓ '+msg
       +'<br><span style="color:var(--fg3)">Box cleared — pick the next account and choose its CSV.</span></div>'
@@ -16770,6 +16843,7 @@ function spyGLConfirmOthers(){
   const add=(window._spyGLOthers||[]).filter(o=>!o._dup);
   if(!add.length){toast('Nothing new to import.','warn');return;}
   spyGLApplyOthers(add,acct);
+  spyGLSaveSummary(acct,window._spyGLSummary);
   saveState();
   try{renderAll();}catch(e){}
   spyGLSettle(add.length+' non-day position'+(add.length!==1?'s':'')+' imported into '+acct);
@@ -16789,6 +16863,7 @@ function spyGLApplyOthers(add,acct){
       entry:o.entry,exitPrice:o.exitPrice,exit:o.exitPrice,
       qty:o.qty,
       grossPL:o.netPL,netPL:o.netPL,feesActual:0,
+      deferredLoss:parseFloat((o.deferred||0).toFixed(2)),
       rr:0,regime:'',setup:o.held?'Swing / held overnight':'',
       emotion:'',grade:'',rulesFollowed:'',
       thesis:'[E-Trade Gains & Losses — '+o.raw+'. Net of commissions.]',
@@ -16807,6 +16882,24 @@ function spyGLApplyOthers(add,acct){
 //
 // Nothing about that was a judgement call. The file says what it contains;
 // applying all of it is one action.
+// The broker's own summary for the range, kept per account and per range so
+// two exports of different periods do not overwrite one another. Commissions
+// cannot be split across sessions -- realized P/L is already net of them, so
+// there is nothing left to apportion -- but the period figure is real and is
+// what answers "what did trading cost me this month".
+function spyGLSaveSummary(acct,sum){
+  if(!acct||!sum)return null;
+  if(sum.fees==null&&sum.deferred==null)return null;
+  if(!state.settings.glSummary)state.settings.glSummary={};
+  const byAcct=state.settings.glSummary[acct]||(state.settings.glSummary[acct]={});
+  const key=(sum.from||'?')+'|'+(sum.to||'?');
+  byAcct[key]={from:sum.from||null,to:sum.to||null,
+    realized:sum.realized,deferred:sum.deferred,fees:sum.fees,
+    generatedAt:sum.generatedAt||null,
+    savedOn:new Date().toISOString().slice(0,10)};
+  return key;
+}
+
 function spyGLPlan(){
   const days=window._spyGLDays||[], others=window._spyGLOthers||[];
   const fresh=days.filter(function(d){return !d._dup;});
@@ -16845,6 +16938,7 @@ function spyGLApplyAll(){
   if(pl.off.length)spyGLApplyRepairs(pl.off);
   if(pl.fresh.length)spyGLApplyFresh(pl.fresh,acct);
   if(pl.others.length)spyGLApplyOthers(pl.others,acct);
+  spyGLSaveSummary(acct,window._spyGLSummary);
   saveState();
   try{renderAll();}catch(e){}
   const done=words.join(', ');
@@ -20709,7 +20803,10 @@ function atNameKeyedMaps(){
     ['apexAccounts',s.apexAccounts],
     // The pasted broker session table, per account. Orphaned on a rename it
     // would silently stop reconciling the account it was pasted for.
-    ['futRecon',s.futRecon]
+    ['futRecon',s.futRecon],
+    // The broker's period summary, per account. Orphaned on a rename the
+    // commissions and deferred losses for that account simply disappear.
+    ['glSummary',s.glSummary]
   ];
 }
 
