@@ -234,13 +234,38 @@ t('a paste with no dated rows says so rather than reporting zero sessions',()=>{
   assert.match(String(ev('futReconHtml()')),/No dated session rows/);
 });
 
-t('the picker only offers accounts that are still live',()=>{
-  ev("state.settings.evalAccounts=['EVAL-1','EVAL-GONE']");
+t('closed and blown accounts are still offered, and marked as closed',()=>{
+  // They are excluded from every total elsewhere, and that is unchanged.
+  // But their trades are in the log carrying a commission that was never
+  // charged, so the history is wrong until it is corrected here.
+  ev("state.settings.evalAccounts=['EVAL-1','EVAL-BLOWN']");
   ev("state.settings.paAccounts=[]");
-  ev("apexSetStatus('EVAL-GONE','closed')");
+  ev("apexSetStatus('EVAL-BLOWN','closed')");
   const names=J('futReconNames()');
-  assert.ok(names.indexOf('EVAL-1')>=0);
-  assert.strictEqual(names.indexOf('EVAL-GONE'),-1);
+  assert.ok(names.indexOf('EVAL-BLOWN')>=0,'a closed account cannot be repaired');
+  assert.match(String(ev("futReconLabel('EVAL-BLOWN')")),/closed/);
+  assert.strictEqual(String(ev("futReconLabel('EVAL-1')")),'EVAL-1');
+});
+
+t('a closed account says its result still stays out of the totals',()=>{
+  seed([trade({account:'EVAL-BLOWN',grossPL:100,feesActual:6.20,netPL:93.80})]);
+  ev("state.settings.evalAccounts=['EVAL-BLOWN']");
+  ev("apexSetStatus('EVAL-BLOWN','closed')");
+  ev("state.settings.futRecon={'EVAL-BLOWN':'2026-12-01 $50,100.00 $100.00 4'}");
+  ev("state.settings.futReconAcct='EVAL-BLOWN'");
+  assert.match(String(ev('futReconHtml()')),/stays out of every total/);
+});
+
+t('the panel mounts on an ordinary repaint, not only on a status change',()=>{
+  // It was hooked into atRenderAcctPanels, which runs when an account is
+  // opened or closed — so on a normal page view the panel never appeared.
+  ev("state.settings.evalAccounts=['EVAL-1']");
+  ev("state.settings.futReconAcct='EVAL-1'");
+  ev('document.getElementById("fut-recon-panel")&&'
+    +'document.getElementById("fut-recon-panel").remove()');
+  ev('renderAll()');
+  assert.ok(ev('!!document.getElementById("fut-recon-panel")'),
+    'renderAll did not mount the reconcile panel');
 });
 
 console.log(fails?('\n'+fails+' failure(s)'):'\nfutures-reconcile: all green');

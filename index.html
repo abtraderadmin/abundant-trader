@@ -19208,11 +19208,19 @@ function futReconSet(acct,v){
   try{renderFutRecon();}catch(e){}
 }
 function futReconClear(acct){ futReconSet(acct,''); }
-// atActiveFutAccts already answers "which accounts are live", and a second
-// copy of that rule is how two parts of one screen come to disagree.
+// Every futures account, closed and blown ones included. atActiveFutAccts is
+// the wrong list here: it answers "which account can take a NEW trade", and
+// reconciling is reading history, not opening a position. A blown account's
+// money is gone and stays out of every total \u2014 that is settled elsewhere and
+// unchanged \u2014 but its trades are still in the log and still carry the
+// commission the import applied, so it still needs correcting. The CSV import
+// already lists closed accounts the same way.
 function futReconNames(){
-  return atActiveFutAccts().map(function(x){return String(x).trim();});
+  return [].concat(state.settings.evalAccounts||[],state.settings.paAccounts||[])
+    .filter(function(n){return n&&String(n).trim();})
+    .map(function(n){return String(n).trim();});
 }
+function futReconLabel(n){ return n+(atAcctClosed(n)?' \u2014 closed':''); }
 function futReconAcct(){
   var names=futReconNames();
   var cur=state.settings.futReconAcct;
@@ -19269,7 +19277,8 @@ function futReconHtml(){
     +'<span style="font-size:11px;color:var(--fg3)">Account</span>'
     +'<select onchange="futReconPick(this.value)" style="padding:4px 8px;border-radius:6px;'
       +'border:1px solid var(--border2);background:var(--s2);color:var(--fg);font-size:11px">'
-    +names.map(function(n){return '<option'+(n===acct?' selected':'')+'>'+n+'</option>';}).join('')
+    +names.map(function(n){return '<option value="'+n.replace(/"/g,'&quot;')+'"'
+      +(n===acct?' selected':'')+'>'+futReconLabel(n)+'</option>';}).join('')
     +'</select></div>';
   const box='<textarea id="fut-recon-in" oninput="futReconSet(futReconAcct(),this.value)" '
     +'placeholder="Paste the session table straight from your broker dashboard \u2014 '
@@ -19284,6 +19293,11 @@ function futReconHtml(){
       +'says, session by session, so a gap names the day that caused it instead of '
       +'being absorbed into a running total.</div>';
   }
+  const shut=atAcctClosed(acct)
+    ? '<div style="font-size:11px;color:var(--fg3);margin-top:8px;line-height:1.6">'
+      +'This account is closed. Its result stays out of every total either way \u2014 '
+      +'correcting it here only makes the history true.</div>'
+    : '';
   const rows=futParseBrokerSessions(raw);
   if(!rows.length){
     return picker+box+'<div style="font-size:11px;color:var(--gold);margin-top:8px">'
@@ -19337,7 +19351,7 @@ function futReconHtml(){
         +'<td style="text-align:left;padding:4px 7px;color:'+c+'">'+WORD[x.cause]+'</td></tr>';
     }).join('')
     +'</table></div>';
-  return picker+box+'<div style="margin-top:11px">'+head+advice+table+'</div>';
+  return picker+box+shut+'<div style="margin-top:11px">'+head+advice+table+'</div>';
 }
 
 function renderFutRecon(){
@@ -19994,6 +20008,11 @@ function evalRender(){
     _q('evalRender',evalRender);
     // After both engines, because the ledger reads what they compute.
     _q('atRuleRender',atRuleRender);
+    // Reconciliation reads the trades, not the engines, but it mounts into
+    // the same pane and so belongs on the same queue. Hooking it only into
+    // atRenderAcctPanels was not enough: that runs on an account status
+    // change, not on an ordinary repaint, so the panel never appeared.
+    _q('renderFutRecon',renderFutRecon);
     // Last: panes have to be painted after the renderers that fill them,
     // or a freshly rendered pane shows up regardless of which tab is on.
     // Order matters: the bars are built before anything writes a badge onto
