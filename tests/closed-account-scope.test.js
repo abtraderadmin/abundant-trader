@@ -27,8 +27,13 @@ const tr=(acct,net,i)=>({id:acct+'-'+i,account:acct,module:'futures',date:'2026-
 function seed(acct){
   w.localStorage.setItem('at_v2',JSON.stringify({
     settings:{
-      evalAccounts:['LIVE-1','DEAD-1','','','','','','','',''],
-      paAccounts:['PA-BLOWN','','','',''],
+      // LIVE-1 is a FUNDED account here. It used to be an eval, which made
+      // this file test two rules at once: once sim capital stopped counting,
+      // every live trade in the fixture vanished and the screen fell to its
+      // empty state. This file is about closed accounts, so the live account
+      // has to be one whose money counts.
+      evalAccounts:['DEAD-1','','','','','','','',''],
+      paAccounts:['LIVE-1','PA-BLOWN','','',''],
       cashAccounts:['CASH-1'],
       apexAccounts:{'LIVE-1':{size:50000,dd:2500,firm:'Apex'},
                     'DEAD-1':{size:50000,dd:2500,firm:'Apex',status:'closed'},
@@ -107,13 +112,16 @@ t('not the withdrawal account list',()=>{
     assert(opts.indexOf(n)<0,n+' can still be withdrawn from'));
   assert(opts.indexOf('LIVE-1')>=0,'live account missing');
 });
-t('and the blown funded account leaves the real-money ring at zero',()=>{
+t('the blown funded account leaves only the live one in the ring',()=>{
+  // PA-BLOWN is blown and DEAD-1 is closed, so neither counts. LIVE-1 is the
+  // funded account still running, and its $250 is the real money there is.
   seed();
   const fut=[...d.querySelectorAll('#goalsRibbon .goal-card')]
     .filter(c=>/Futures/.test(c.textContent))[0];
   assert.ok(fut,'no Futures ring');
-  assert.match(fut.textContent,/\$0\.00/,
-    'every funded account is blown, so there is no live real money');
+  assert.match(fut.textContent,/\$250\.00/,
+    'LIVE-1 is funded and live; PA-BLOWN\u2019s -$80 must not be in here');
+  assert.ok(!/-\$80/.test(fut.textContent),'the blown account reached the ring');
 });
 
 console.log(fail?'\n'+fail+' failure(s)':'\nall checks passed');

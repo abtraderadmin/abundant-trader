@@ -80,10 +80,14 @@ t('the evaluations ring counts only the live eval',()=>{
 });
 
 console.log('\nthe stats row agrees with the rings above it');
-t('it counts live accounts only',()=>{
+t('it counts live accounts only, and only funded ones',()=>{
+  // Updated: the stats row used to carry LIVE-1 as well, which is an
+  // unfunded eval. Sim capital pays out nothing, so counting it moved the
+  // figure the business is judged by. Only PA-LIVE is money.
   seed();
-  assert.strictEqual(tile('Trades'),'2','LIVE-1 and PA-LIVE');
-  assert.strictEqual(tile('Futures Net P/L'),'$750.00');
+  assert.strictEqual(tile('Trades'),'1','PA-LIVE is the only funded account');
+  assert.strictEqual(tile('Futures Net P/L'),'$250.00',
+    'LIVE-1 is an eval \u2014 its $500 is not income');
 });
 
 console.log('\nexcluded is not the same as hidden');

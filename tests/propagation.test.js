@@ -61,7 +61,10 @@ const B=read(BASE.concat([tr('EV-LIVE','futures',500,5),tr('CASH-1','stock',-200
 const moved=(k)=>Math.round((B[k]-A[k])*100)/100;
 t('the evaluations ring',()=>assert.strictEqual(moved('evalRing'),500));
 t('the stock / options / SPY row',()=>assert.strictEqual(moved('cashRow'),-200));
-t('the Performance headline (both at once)',()=>assert.strictEqual(moved('perf'),300));
+t('the Performance headline (both at once)',()=>
+  // Was 300, when the eval's +500 still counted. EV-LIVE is an unfunded eval,
+  // so only CASH-1's -200 is money that moved.
+  assert.strictEqual(moved('perf'),-200));
 t('and the funded ring, untouched by either, does not drift',()=>
   assert.strictEqual(moved('futRing'),0));
 

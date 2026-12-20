@@ -4263,7 +4263,11 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
   // Cash = not in eval/paper named sets AND not the literal 'Paper Trade' account
   // The stats row sits under the goal rings and answers the same question,
   // so it honours the same rule. Performance is where everything is counted.
-  const scoped=closed.filter(t=>inScope(t)&&onLive(t));
+  const scoped=closed.filter(t=>inScope(t)&&onLive(t))
+    // The rings and the stat row under them are "how is the business doing".
+    // Sim capital cannot answer that, so it is out here too -- not only when
+    // the CASH chip is on, which is what used to be required.
+    .filter(t=>!atTradeIsSim(t));
   const statBase=cashOn?scoped.filter(t=>!excludedSet.has(t.account)&&t.account!=='Paper Trade'):scoped;
   // Money counts; the trade count does not. A broker adjustment is a session
   // total standing in for trades that were never imported -- real P/L, but one
@@ -4363,6 +4367,28 @@ function renderGoals(ribbonId='goalsRibbon',statsId='statsRow'){
 // ── TRADE CLASSIFICATION HELPERS ─────────────────────────────
 // Capital nature is decided by ACCOUNT NAME, not the accountType field,
 // which is known to be wrong on some imported trades.
+// Simulated capital is not money. An eval or prop account that has not been
+// funded, and anything paper, pays out nothing and costs nothing -- so a
+// drawdown there is not a loss and a run there is not income. Mixed into a
+// total it moves the figure the account is judged by, and the figure cannot
+// be trusted precisely when it matters.
+//
+// So it is out of every default total, count, average and graph, and the only
+// way to see it is to ask for it: pick that account, or pick a sim capital
+// type. Closed accounts are already handled the same way, one rule up.
+function atIsSimAccount(name){
+  const nm=String(name||'').trim(); if(!nm)return false;
+  const l=nm.toLowerCase();
+  const has=k=>(state.settings[k]||[]).some(n=>n&&String(n).trim().toLowerCase()===l);
+  return l==='paper trade'||has('paperAccounts')||has('evalAccounts');
+}
+// Funded prop accounts are real: they pay out. Only the unfunded ones are sim.
+function atSimAccountNames(){
+  return [].concat(state.settings.evalAccounts||[],state.settings.paperAccounts||[])
+    .filter(n=>n&&String(n).trim()).map(n=>String(n).trim());
+}
+function atTradeIsSim(t){ return atIsSimAccount(t&&t.account); }
+
 function acctNature(t){
   const nm=(t.account||'').trim();
   if(!nm)return 'unassigned';
@@ -4775,10 +4801,20 @@ function renderPerf(){
   // account and nothing else.
   const viewingClosed=acctF!=='all'&&atAcctClosed(acctF);
   let filtered=viewingClosed?baseClosed:baseClosed.filter(t=>!atAcctClosed(t.account));
+  // Sim money is out unless it is the thing being asked for: a named sim
+  // account, or a sim capital type. Picking one is deliberate; "all" is not.
+  const askedForSim=(acctF!=='all'&&atIsSimAccount(acctF))
+    ||natF==='eval'||natF==='paper'||natF==='sim';
+  if(!askedForSim)filtered=filtered.filter(t=>!atTradeIsSim(t));
   if(acctF!=='all')filtered=filtered.filter(t=>t.account===acctF);
   if(modF!=='all')filtered=filtered.filter(t=>t.module===modF);
   if(natF!=='all')filtered=filtered.filter(t=>tradeMatchesNature(t,natF));
   if(dirF!=='all')filtered=filtered.filter(t=>tradeMatchesDir(t,dirF));
+  // What the sim exclusion cost this view, stated rather than left silent.
+  const simHeld=askedForSim?[]:baseClosed.filter(t=>atTradeIsSim(t)
+    &&!atAcctClosed(t.account));
+  const simNet=simHeld.reduce((s,t)=>s+(parseFloat(t.netPL)||0),0);
+  const simAccts=[...new Set(simHeld.map(t=>t.account))];
   const perF=state.perfFilter.period||'all';
   const perR=atPerfPeriod(perF,state.perfFilter.from,state.perfFilter.to);
   if(perR)filtered=filtered.filter(t=>{
@@ -4796,7 +4832,8 @@ function renderPerf(){
   const liveAccts=allAcctNames.filter(n=>!atAcctClosed(n));
   const deadAccts=allAcctNames.filter(n=>atAcctClosed(n)
     &&(baseClosed.some(t=>t.account===n)||priorPLMapP[n]));
-  const acctList=[{v:'all',l:'All Accounts'},...liveAccts.map(n=>({v:n,l:n})),
+  const acctList=[{v:'all',l:'All Accounts \u2014 real money'},
+    ...liveAccts.map(n=>({v:n,l:n+(atIsSimAccount(n)?' \u2014 sim':'')})),
     ...(deadAccts.length?[{v:'__sep',l:'\u2014 closed \u2014',disabled:true}]:[]),
     ...deadAccts.map(n=>({v:n,l:n+' (closed)'}))];
   const modList=[
@@ -4808,8 +4845,8 @@ function renderPerf(){
     {v:'CALL',l:'Calls only'},{v:'PUT',l:'Puts only'},
   ];
   const natList=[
-    {v:'all',l:'All Capital'},{v:'real',l:'Real Money only'},
-    {v:'eval',l:'Eval / Prop only'},{v:'paper',l:'Paper / Sim only'},
+    {v:'all',l:'Real money'},{v:'real',l:'Real money only'},
+    {v:'eval',l:'Prop sim \u2014 not funded'},{v:'paper',l:'Paper / sim'},
   ];
   const perList=[
     {v:'all',l:'All Time'},{v:'mtd',l:'This Month'},{v:'lastmo',l:'Last Month'},
@@ -4833,6 +4870,24 @@ function renderPerf(){
     <button onclick="state.cashFilter=!state.cashFilter;renderGoals();renderGoals('goalsRibbon2','statsRow2');renderPerf()" style="font-size:10px;padding:4px 10px;border-radius:12px;border:1px solid var(--border);cursor:pointer;background:${cashOnP?'var(--gold)':'transparent'};color:${cashOnP?'#111':'var(--fg3)'};font-weight:700">${cashOnP?'CASH ✓':'CASH'}</button>
     <span style="color:var(--fg3);font-size:12px;margin-left:4px">${filtered.length} closed trade${filtered.length!==1?'s':''}</span>
   </div>`;
+
+  // Money left out of this view, named. Quietly dropping it is the failure
+  // that makes a total impossible to trust -- the number looks plausible and
+  // nothing says what is not in it.
+  if(simHeld.length){
+    html+=`<div style="margin:-6px 0 14px;padding:8px 11px;border-radius:8px;
+      border:1px solid var(--border);background:var(--s2);font-size:11px;
+      line-height:1.65;color:var(--fg3)">
+      <b style="color:var(--fg2)">Sim capital is not counted here.</b>
+      ${simHeld.length} trade${simHeld.length!==1?'s':''} across
+      ${simAccts.length} unfunded account${simAccts.length!==1?'s':''}
+      (${simAccts.join(', ')}), worth
+      <span style="font-family:var(--mono);color:${simNet>=0?'var(--green)':'var(--red)'}">${simNet>=0?'+':'\u2212'}${fmt(Math.abs(simNet),2)}</span>,
+      are out of every figure on this screen. A prop account pays out nothing
+      until it is funded, so that is not income and a drawdown there is not a
+      loss. Pick the account, or a sim capital type, to look at it.
+    </div>`;
+  }
 
   if(!filtered.length){
     html+=`<div class="empty-state"><div class="empty-icon">🔍</div><div class="empty-text">No closed trades${modF!=='all'?' in '+modF.replace('_',' '):''}${perR?' '+perR.label:''}</div><div class="empty-sub">${perR?'Widen the date range, or try':'Try'} a different account or module. This counts closed trades only \u2014 open positions are not here.</div></div>`;
@@ -4859,13 +4914,17 @@ function renderPerf(){
   }
   html+=statGrid(overallStats);
 
-  // Module breakdown only when fully unfiltered
+  // Module breakdown only when fully unfiltered.
+  // These read `filtered`, not `baseClosed`. Taken from the raw base they
+  // ignored every rule above them -- closed accounts, sim capital and the
+  // chosen period alike -- so the module tiles could disagree with the
+  // overall total directly above them and with each other.
   if(acctF==='all'&&modF==='all'){
-    const futC=baseClosed.filter(t=>t.module==='futures');
-    const stkC=baseClosed.filter(t=>t.module==='stock');
-    const optC=baseClosed.filter(t=>t.module==='options');
-    const spyC=baseClosed.filter(t=>t.module==='spy_day');
-    const swgC=baseClosed.filter(t=>t.module==='swing');
+    const futC=filtered.filter(t=>t.module==='futures');
+    const stkC=filtered.filter(t=>t.module==='stock');
+    const optC=filtered.filter(t=>t.module==='options');
+    const spyC=filtered.filter(t=>t.module==='spy_day');
+    const swgC=filtered.filter(t=>t.module==='swing');
     // Long/short (or call/put) split shown beneath a module when both sides exist
     function sideSplit(list,a,b,la,lb,color){
       const A=list.filter(t=>tradeMatchesDir(t,a));
