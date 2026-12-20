@@ -18632,6 +18632,7 @@ function atRenderAcctPanels(){
   try{ if(typeof apexRender==='function')apexRender(); }catch(e){}
   try{ if(typeof atRuleRender==='function')atRuleRender(); }catch(e){}
   try{ if(typeof evalRender==='function')evalRender(); }catch(e){}
+  try{ if(typeof renderFutRecon==='function')renderFutRecon(); }catch(e){}
   // Closing an account changes the goal cards and the futures total too.
   try{ if(typeof renderGoals==='function'){renderGoals();renderGoals('goalsRibbon2','statsRow2');} }catch(e){}
 }
@@ -19001,6 +19002,114 @@ function atRulePanelEl(){
   return el;
 }
 
+// \u2550\u2550 BROKER RECONCILIATION \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
+// The drift this fixes: the order export carries no fee column, so the import
+// subtracts a per-contract commission of its own. The broker's dashboard
+// reports Closed P&L that its own Account Balance moves by exactly \u2014 so that
+// figure is already net of whatever the firm charges. Subtracting a second
+// commission puts every session below the broker by (contracts x rate), every
+// week, in the same direction, and nothing in the app ever noticed.
+//
+// The old answer was the "Prior $" box: type a plug number until the totals
+// agree. That is not reconciliation, it is a running repair, and it has to be
+// redone every time new trades land. This compares session by session instead
+// and says which day broke and by how much.
+
+// Reads the broker's session table as pasted from the dashboard. Four columns
+// (date, balance, closed P&L, fills) in any order of rows; balance is read but
+// not required, because a table missing it is still reconcilable on P&L.
+function futParseBrokerSessions(text){
+  const out=[]; const seen={};
+  String(text||'').split(/\r?\n/).forEach(function(line){
+    if(!line.trim())return;
+    // The date anchors the row. Everything else is picked off by position
+    // among the numbers that follow it, so a copy-paste that loses the
+    // column alignment still parses.
+    const dm=line.match(/(\d{4})-(\d{2})-(\d{2})/);
+    if(!dm)return;
+    const date=dm[1]+'-'+dm[2]+'-'+dm[3];
+    if(seen[date])return;
+    const rest=line.slice(line.indexOf(dm[0])+dm[0].length);
+    // $-prefixed figures are money; a bare integer at the end is the fill
+    // count. A minus can sit on either side of the $ depending on the export.
+    const money=[]; const re=/-?\$\s*-?([\d,]+\.\d{2})/g; let m;
+    while((m=re.exec(rest))!==null){
+      let v=parseFloat(m[1].replace(/,/g,''));
+      if(/-/.test(m[0]))v=-v;
+      money.push(v);
+    }
+    if(!money.length)return;
+    // Two figures: balance then P&L. One: P&L alone.
+    const pl=money.length>1?money[1]:money[0];
+    const bal=money.length>1?money[0]:null;
+    const fm=rest.replace(re,'').match(/(\d+)\s*$/);
+    seen[date]=1;
+    out.push({date:date,balance:bal,brokerPL:pl,fills:fm?parseInt(fm[1],10):null});
+  });
+  out.sort(function(a,b){return a.date<b.date?-1:1;});
+  return out;
+}
+
+// What the app believes each session made, from the trades it actually holds.
+// Grouped by session day, the same way the firm counts days, so an evening
+// fill is not compared against the wrong broker row.
+function futAppSessions(acct){
+  const by={};
+  (state.trades||[]).forEach(function(t){
+    if(!t||t.module!=='futures')return;
+    if(String(t.account||'').trim()!==String(acct).trim())return;
+    const d=(typeof atTradeDay==='function')?atTradeDay(t):String(t.date||'').slice(0,10);
+    if(!d)return;
+    if(!by[d])by[d]={net:0,gross:0,fees:0,n:0,contracts:0};
+    const gross=parseFloat(t.grossPL!=null?t.grossPL:t.netPL)||0;
+    by[d].net+=parseFloat(t.netPL)||0;
+    by[d].gross+=gross;
+    by[d].fees+=parseFloat(t.feesActual)||0;
+    by[d].contracts+=Math.abs(parseFloat(t.qty)||0);
+    by[d].n++;
+  });
+  return by;
+}
+
+// The comparison itself. Every broker session and every app session appears,
+// including days one side has and the other does not \u2014 a session missing
+// entirely is the failure the old plug number was hiding best.
+function futReconcile(acct,brokerRows){
+  const app=futAppSessions(acct);
+  const dates={};
+  brokerRows.forEach(function(r){dates[r.date]=1;});
+  Object.keys(app).forEach(function(d){dates[d]=1;});
+  const bByDate={}; brokerRows.forEach(function(r){bByDate[r.date]=r;});
+  const rows=Object.keys(dates).sort().map(function(d){
+    const b=bByDate[d]||null, a=app[d]||null;
+    const bPL=b?b.brokerPL:null;
+    const aNet=a?parseFloat(a.net.toFixed(2)):null;
+    const aGross=a?parseFloat(a.gross.toFixed(2)):null;
+    const delta=(b&&a)?parseFloat((aNet-bPL).toFixed(2)):null;
+    // Why it differs, named rather than left as a number. Fees first: if the
+    // app's gross matches the broker to the cent, the only thing between them
+    // is the commission the import applied, and the broker already took it.
+    let cause='';
+    if(b&&!a)cause='missing';
+    else if(a&&!b)cause='extra';
+    else if(Math.abs(delta)<0.005)cause='match';
+    else if(Math.abs(aGross-bPL)<0.005&&a.fees>0)cause='fees';
+    else cause='differs';
+    return{date:d,brokerPL:bPL,appNet:aNet,appGross:aGross,
+      fees:a?parseFloat(a.fees.toFixed(2)):null,
+      trades:a?a.n:0,contracts:a?a.contracts:0,
+      fills:b?b.fills:null,delta:delta,cause:cause};
+  });
+  const sum=function(k){return rows.reduce(function(x,r){
+    return x+(r[k]==null?0:r[k]);},0);};
+  return{rows:rows,
+    brokerTotal:parseFloat(sum('brokerPL').toFixed(2)),
+    appTotal:parseFloat(sum('appNet').toFixed(2)),
+    feeTotal:parseFloat(sum('fees').toFixed(2)),
+    gap:parseFloat((sum('appNet')-sum('brokerPL')).toFixed(2)),
+    bad:rows.filter(function(r){return r.cause!=='match';}).length};
+}
+
 function atRuleBar(have,need){
   if(!(need>0))return '';
   const pct=Math.max(0,Math.min(100,(have/need)*100));
@@ -19087,6 +19196,156 @@ function atRuleRender(){
                      :'<div style="font-size:11px;color:var(--fg3)">No open rule breaches. Cleared ones are kept below.</div>')
     +shutHtml
   +'</div>';
+}
+
+// \u2500\u2500 The reconcile panel \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// Paste stays on state so a check survives a reload and a second account can
+// be pasted without losing the first.
+function futReconSet(acct,v){
+  if(!state.settings.futRecon)state.settings.futRecon={};
+  state.settings.futRecon[acct]=String(v||'');
+  saveState();
+  try{renderFutRecon();}catch(e){}
+}
+function futReconClear(acct){ futReconSet(acct,''); }
+// atActiveFutAccts already answers "which accounts are live", and a second
+// copy of that rule is how two parts of one screen come to disagree.
+function futReconNames(){
+  return atActiveFutAccts().map(function(x){return String(x).trim();});
+}
+function futReconAcct(){
+  var names=futReconNames();
+  var cur=state.settings.futReconAcct;
+  if(cur&&names.indexOf(cur)>=0)return cur;
+  return names[0]||'';
+}
+function futReconPick(a){ state.settings.futReconAcct=a; saveState();
+  try{renderFutRecon();}catch(e){} }
+
+// Setting the commission to zero is the actual repair when the broker's
+// figure is already net. Done here rather than buried in the import screen,
+// because this is where the evidence for it is on screen.
+function futReconZeroFees(acct){
+  const rs=(state.trades||[]).filter(function(t){
+    return t&&t.module==='futures'
+      &&String(t.account||'').trim()===String(acct).trim()
+      &&(parseFloat(t.feesActual)||0)>0;});
+  if(!rs.length){toast('No commissions are booked on this account.','ok',6000);return;}
+  let total=0; rs.forEach(function(t){total+=parseFloat(t.feesActual)||0;});
+  if(!confirm('Remove the commission the app applied to '+rs.length
+    +' trades on '+acct+'?\n\n$'+total.toFixed(2)+' goes back onto net P/L.\n\n'
+    +'Gross is unchanged, so this is reversible by re-applying the rate.\n'
+    +'Do this only when the broker\'s Closed P&L is already net of fees.'))return;
+  rs.forEach(function(t){
+    const gross=parseFloat(t.grossPL!=null?t.grossPL:t.netPL)||0;
+    t.grossPL=gross; t.feesActual=0; t.feesPlanned=0;
+    t.netPL=parseFloat(gross.toFixed(2));
+  });
+  state.settings.futFeePerContract=0;
+  saveState();
+  try{renderAll();}catch(e){}
+  toast('\u2713 $'+total.toFixed(2)+' of commission removed from '+acct
+    +' \u2014 the rate is now 0.','ok',10000);
+}
+
+function futReconPanelEl(){
+  let el=document.getElementById('fut-recon-panel');
+  if(el)return el;
+  const anchor=atFuturesPanelHost();
+  if(!anchor)return null;
+  el=document.createElement('div');
+  el.id='fut-recon-panel';
+  el.style.cssText='margin-bottom:18px';
+  anchor.insertBefore(el,anchor.firstChild);
+  return el;
+}
+
+function futReconHtml(){
+  const names=futReconNames();
+  if(!names.length)return '';
+  const acct=futReconAcct();
+  const raw=((state.settings.futRecon)||{})[acct]||'';
+  const picker='<div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin-bottom:9px">'
+    +'<span style="font-size:11px;color:var(--fg3)">Account</span>'
+    +'<select onchange="futReconPick(this.value)" style="padding:4px 8px;border-radius:6px;'
+      +'border:1px solid var(--border2);background:var(--s2);color:var(--fg);font-size:11px">'
+    +names.map(function(n){return '<option'+(n===acct?' selected':'')+'>'+n+'</option>';}).join('')
+    +'</select></div>';
+  const box='<textarea id="fut-recon-in" oninput="futReconSet(futReconAcct(),this.value)" '
+    +'placeholder="Paste the session table straight from your broker dashboard \u2014 '
+    +'date, balance, closed P&amp;L, fills. Extra columns and headers are ignored." '
+    +'style="width:100%;min-height:76px;padding:8px 10px;border-radius:7px;border:1px solid var(--border2);'
+    +'background:var(--s2);color:var(--fg);font-family:var(--mono);font-size:11px;line-height:1.5">'
+    +raw.replace(/</g,'&lt;')+'</textarea>';
+  if(!raw.trim()){
+    return picker+box
+      +'<div style="font-size:11px;color:var(--fg3);margin-top:8px;line-height:1.6">'
+      +'Nothing pasted yet. This compares what the app holds against what the broker '
+      +'says, session by session, so a gap names the day that caused it instead of '
+      +'being absorbed into a running total.</div>';
+  }
+  const rows=futParseBrokerSessions(raw);
+  if(!rows.length){
+    return picker+box+'<div style="font-size:11px;color:var(--gold);margin-top:8px">'
+      +'\u26a0 No dated session rows found in that paste. Each row needs a YYYY-MM-DD date '
+      +'and at least one $ figure.</div>';
+  }
+  const r=futReconcile(acct,rows);
+  const COL={match:'var(--fg3)',fees:'var(--gold)',missing:'var(--red)',
+    extra:'var(--red)',differs:'var(--red)'};
+  const WORD={match:'agrees',fees:'app subtracted a commission the broker already took',
+    missing:'the app has no trades for this session',
+    extra:'the app has trades the broker does not show',differs:'figures differ'};
+  const feeRows=r.rows.filter(function(x){return x.cause==='fees';}).length;
+  const head='<div style="display:flex;justify-content:space-between;align-items:baseline;'
+      +'flex-wrap:wrap;gap:9px;margin-bottom:9px">'
+    +'<div style="font-size:12px;font-weight:800;color:'
+      +(r.gap===0?'var(--green)':'var(--red)')+'">'
+      +(r.gap===0?'\u2713 Reconciled \u2014 every session agrees'
+        :(r.bad+' session'+(r.bad!==1?'s':'')+' off by $'+fmt(Math.abs(r.gap),2)
+          +' in total'))+'</div>'
+    +'<div style="font-size:11px;color:var(--fg3);font-family:var(--mono)">'
+      +'broker $'+fmt(r.brokerTotal,2)+' \u00b7 app $'+fmt(r.appTotal,2)+'</div></div>';
+  const advice=feeRows?('<div style="margin:9px 0;padding:9px 11px;border-radius:8px;'
+      +'border:1px solid var(--gold);background:rgba(245,158,11,.08);font-size:11px;'
+      +'line-height:1.65;color:var(--fg2)">'
+      +'<b style="color:var(--gold)">'+feeRows+' session'+(feeRows!==1?'s':'')
+      +' differ only by commission.</b> The app\u2019s gross matches the broker to the cent '
+      +'on '+(feeRows!==1?'those days':'that day')+', so the whole gap is the per-contract '
+      +'rate the import applied. The broker\u2019s balance moves by exactly its Closed P&amp;L, '
+      +'which means that figure is already net \u2014 the app is charging it twice.'
+      +'<div style="margin-top:8px"><button onclick="futReconZeroFees(\''
+      +acct.replace(/'/g,"\\'")+'\')" style="font-size:11px;font-weight:700;padding:5px 11px;'
+      +'border-radius:7px;border:1px solid var(--gold);background:var(--gold);color:#1A1203;'
+      +'cursor:pointer">Remove $'+fmt(r.feeTotal,2)+' of commission from '+acct
+      +'</button></div></div>'):'';
+  const table='<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;'
+      +'font-size:11px;font-family:var(--mono)">'
+    +'<tr style="color:var(--fg3);text-align:right">'
+      +'<th style="text-align:left;padding:4px 7px">Session</th>'
+      +'<th style="padding:4px 7px">Broker</th><th style="padding:4px 7px">App</th>'
+      +'<th style="padding:4px 7px">Gap</th>'
+      +'<th style="text-align:left;padding:4px 7px">Why</th></tr>'
+    +r.rows.map(function(x){
+      const c=COL[x.cause]||'var(--fg3)';
+      return '<tr style="border-top:1px solid var(--border);text-align:right">'
+        +'<td style="text-align:left;padding:4px 7px;color:var(--fg2)">'+x.date+'</td>'
+        +'<td style="padding:4px 7px">'+(x.brokerPL==null?'\u2014':'$'+fmt(x.brokerPL,2))+'</td>'
+        +'<td style="padding:4px 7px">'+(x.appNet==null?'\u2014':'$'+fmt(x.appNet,2))+'</td>'
+        +'<td style="padding:4px 7px;color:'+c+'">'
+          +(x.delta==null?'\u2014':((x.delta>0?'+':'')+'$'+fmt(x.delta,2)))+'</td>'
+        +'<td style="text-align:left;padding:4px 7px;color:'+c+'">'+WORD[x.cause]+'</td></tr>';
+    }).join('')
+    +'</table></div>';
+  return picker+box+'<div style="margin-top:11px">'+head+advice+table+'</div>';
+}
+
+function renderFutRecon(){
+  const el=futReconPanelEl(); if(!el)return;
+  const body=futReconHtml();
+  if(!body){el.innerHTML='';return;}
+  el.innerHTML=atRollup('fut-recon','Broker reconciliation',
+    '', 'does the app agree with the dashboard?', body, false);
 }
 
 function apexPanelEl(){
@@ -20199,7 +20458,10 @@ function atNameKeyedMaps(){
     // Apex account dropped its size, drawdown and contract ceiling and
     // apexCfg() rebuilt it at defaults without saying so. Sizing against a
     // $2,500 drawdown you do not have is exactly what this list exists to stop.
-    ['apexAccounts',s.apexAccounts]
+    ['apexAccounts',s.apexAccounts],
+    // The pasted broker session table, per account. Orphaned on a rename it
+    // would silently stop reconciling the account it was pasted for.
+    ['futRecon',s.futRecon]
   ];
 }
 
