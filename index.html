@@ -13379,6 +13379,77 @@ const NAME_TO_TICKER={'HECLA':'HL'};
 // on separate lines, and another as "Mar" + "19, 2027" -- month, day and year
 // all split. Find the month, then the first "DD, YYYY" or bare day and year
 // after it.
+// \u2500\u2500 WHAT AN IMPORT COULD NOT USE \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// Swept every importer: all but one returned a bare list, with no channel of
+// any kind for rows it refused. A line that does not match the shape is
+// skipped and vanishes, and the screen reports what it did take as though
+// that were everything. The same fault, in the same form, in seven places:
+// the import that could not read the file, the queue that hid the rows
+// needing a decision, the G&L screen that applied a third of itself.
+//
+// Rather than seven edits inside seven parsers, this asks one question after
+// any of them: which symbols are plainly in the text and not in the result?
+// It is deliberately conservative -- a false alarm every week would be worse
+// than the silence it replaces -- so a candidate counts only if it sits at
+// the start of a line or straight after a bullet, which is where a row
+// begins in every one of these formats.
+// NOT_TICKER is the Option Professor's list and is shared with its ticker
+// picking, so it is not safe to extend. These are words that open a line in
+// an alert and are never a symbol; a false alarm every week would be worse
+// than the silence this replaces.
+const NOT_A_ROW=new Set(['STOP','ENTRY','EXIT','TARGET','TGT','GAIN','LOSS','NOTE',
+ 'NOTES','ALERT','ALERTS','UPDATE','UPDATES','NEW','OPEN','CLOSE','CLOSED','HOLD',
+ 'ADD','TRIM','WATCH','WATCHING','TOTAL','TOTALS','SUMMARY','DATE','TIME','PRICE',
+ 'QTY','SHARES','COST','VALUE','PCT','AVG','HIGH','LOW','VOL','OI','IV','DTE',
+ 'RR','PL','YTD','MTD','EOD','PRE','POST','AM','PM','ET','PT','CT','NA','TBD',
+ 'YES','NO','ALL','TOP','KEY','RE','VS','OR','IF','AT','ON','OF','TO','IN','BY',
+ 'FOR','MON','TUE','WED','THU','FRI','SAT','SUN']);
+
+function atImportMissed(rawText,parsed){
+  const txt=String(rawText||''); if(!txt.trim())return [];
+  const got={};
+  (parsed||[]).forEach(function(p){
+    const t=p&&(p.ticker||p.symbol||p.sym);
+    if(t)got[String(t).toUpperCase()]=1;
+  });
+  const seen={}, out=[];
+  txt.split(/\r?\n/).forEach(function(line){
+    // Start of a row: optional bullet or quote, then the candidate, then a
+    // boundary. Mid-sentence capitals are not rows and are not counted.
+    const m=line.match(/^\s*(?:[-*\u2022]\s*)?"?([A-Z][A-Z.\-]{0,5})"?(?=\s|,|\t|$)/);
+    if(!m)return;
+    const sym=m[1].replace(/[.\-]+$/,'');
+    if(sym.length<2||sym.length>5)return;
+    if(typeof NOT_TICKER!=='undefined'&&NOT_TICKER.has(sym))return;
+    if(NOT_A_ROW.has(sym))return;
+    if(got[sym]||seen[sym])return;
+    // A row carries something besides its own name: a price, a count, a word.
+    if(!/[\d$]/.test(line)&&line.trim().length<=sym.length+1)return;
+    seen[sym]=1;
+    out.push({symbol:sym,line:line.trim().slice(0,90)});
+  });
+  return out;
+}
+
+function atImportMissedHtml(missed){
+  if(!missed||!missed.length)return '';
+  const shown=missed.slice(0,8);
+  return '<div style="margin-top:7px;padding:8px 10px;border-radius:7px;'
+    +'border:1px solid var(--gold);background:rgba(245,158,11,.08);'
+    +'font-size:11px;line-height:1.6;color:var(--fg2)">'
+    +'<b style="color:var(--gold)">'+missed.length+' line'
+    +(missed.length!==1?'s':'')+' in this paste look'+(missed.length===1?'s':'')
+    +' like a row and produced nothing:</b><br>'
+    +shown.map(function(m){return '<span style="font-family:var(--mono);font-size:10px">'
+      +m.symbol+'</span> \u2014 <span style="color:var(--fg3)">'
+      +m.line.replace(/</g,'&lt;')+'</span>';}).join('<br>')
+    +(missed.length>shown.length?('<br><span style="color:var(--fg3)">\u2026 and '
+      +(missed.length-shown.length)+' more</span>'):'')
+    +'<br><span style="color:var(--fg3)">If any of those are real, the format '
+    +'is one the parser does not know yet \u2014 worth saying so rather than '
+    +'leaving them out quietly.</span></div>';
+}
+
 function parseDateish(b){
   b=String(b);
   const m=b.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\b/i);
@@ -14969,8 +15040,12 @@ function oreParseAlerts(){
   const watchingCount=parsed.filter(x=>x.isDuplicate&&x.existingDiscovery
     &&['watch','watching','active'].indexOf(x.existingDiscovery.status||'')>=0).length;
   const srcLabel=(service||'').replace(/_/g,' ');
-  statusEl.textContent=`✓ ${parsed.length} ticker${parsed.length!==1?'s':''} from ${srcLabel} (${mode}) — ${parsed.length-dupCount} new, ${watchingCount} already watching`
-    +(dupCount>watchingCount?`, ${dupCount-watchingCount} seen before under another status`:'')+'.';
+  const _missed=atImportMissed(rawText,parsed);
+  statusEl.innerHTML='✓ '+parsed.length+' ticker'+(parsed.length!==1?'s':'')
+    +' from '+srcLabel+' ('+mode+') — '+(parsed.length-dupCount)+' new, '
+    +watchingCount+' already watching'
+    +(dupCount>watchingCount?(', '+(dupCount-watchingCount)+' seen before under another status'):'')
+    +'.'+atImportMissedHtml(_missed);
 }
 
 // ── ACORN REVIEW CARDS ───────────────────────────────────────────────────
