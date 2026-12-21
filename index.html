@@ -8038,7 +8038,21 @@ function renderPortfolioHoldings(){
       const on=pfFilter===f;
       return`<button onclick="window._pfFilter='${f}';renderPortfolioHoldings()" style="font-size:10px;padding:4px 12px;border-radius:12px;border:1px solid ${on?'var(--blue)':'var(--border)'};cursor:pointer;background:${on?'var(--blue-bg)':'transparent'};color:${on?'var(--blue)':'var(--fg3)'};font-weight:${on?'700':'400'}">${lbl}</button>`;
     }).join('')}
+    <button onclick="portfolioRefreshPrices(this)" style="font-size:10px;padding:4px 12px;
+      border-radius:12px;border:1px solid var(--green);cursor:pointer;
+      background:rgba(34,197,94,.12);color:var(--green);font-weight:700;margin-left:auto"
+      title="Fetch a quote for every stock position and recompute value, total gain and day's gain. No upload needed.">\u21bb REFRESH PRICES</button>
   </div>`;
+  // When the figures were last priced, so a stale screen says it is stale
+  // rather than presenting last week's prices as today's.
+  html+=(function(){
+    const at=state.settings.portfolioPricedAt;
+    const src=at?('Repriced '+atAgoWords(at)):'Figures are from the last portfolio import';
+    return '<div style="font-size:11px;color:var(--fg3);margin:-6px 0 12px">'
+      +src+'. Shares and cost basis only change when you buy or sell, which '
+      +'comes in on an import \u2014 everything else here is arithmetic on a quote.'
+      +'</div>';
+  })();
   accts.forEach(acctName=>{
     const d=h[acctName];const s=d.summary||{};
     const acctType=d.accountType||'cash';
@@ -8138,6 +8152,114 @@ function renderPortfolioHoldings(){
   // This render replaces the host, taking the mounted panel with it, so the
   // importer is re-homed here rather than only once at boot.
   try{spyGLPanelEl();}catch(e){}
+}
+
+// \u2500\u2500 PRICE REFRESH \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// Value, total gain and day's gain came only from the CSV, so the only way to
+// see a current figure was to export the portfolio again -- daily, to learn a
+// price. But the holding itself does not change when a price does: shares and
+// cost basis are already here, and they only move when something is bought or
+// sold, which arrives on an import anyway. Everything else is arithmetic on a
+// quote.
+//
+//   value      = price x shares
+//   total gain = value - what it cost
+//   day's gain = (price - previous close) x shares
+//
+// Options are left alone. Their contract multiplier and the quote endpoint for
+// them are a different matter, and a wrong number is worse than a stale one,
+// so they keep their imported figures and the count is reported.
+// "2 hours ago" rather than a timestamp: the question a stale figure raises
+// is how old it is, not when exactly it was taken.
+function atAgoWords(iso){
+  const t=Date.parse(iso); if(!isFinite(t))return 'at an unknown time';
+  const mins=Math.floor((Date.now()-t)/60000);
+  if(mins<1)return 'just now';
+  if(mins<60)return mins+' minute'+(mins!==1?'s':'')+' ago';
+  const hrs=Math.floor(mins/60);
+  if(hrs<24)return hrs+' hour'+(hrs!==1?'s':'')+' ago';
+  const days=Math.floor(hrs/24);
+  return days+' day'+(days!==1?'s':'')+' ago';
+}
+
+function portfolioQuotableSymbols(){
+  const h=state.stockHoldings||{}, out={}, skipped=[];
+  Object.keys(h).forEach(function(an){
+    ((h[an]||{}).positions||[]).forEach(function(p){
+      if(!p||!p.symbol)return;
+      if(posClass(p)==='option'){skipped.push(p.symbol);return;}
+      out[p.symbol]=1;
+    });
+  });
+  return{symbols:Object.keys(out).sort(),skipped:skipped};
+}
+
+// One position, one quote. Kept separate so it can be checked without a
+// network call, and so the arithmetic is in one place rather than per caller.
+function portfolioApplyQuote(pos,price,prevClose){
+  const px=parseFloat(price); if(!isFinite(px)||px<=0)return false;
+  const qty=parseFloat(pos.qty)||0;
+  const prev=parseFloat(prevClose);
+  // What it cost. totalCost is the import's own figure and is preferred;
+  // price paid per share is the fallback. Without either there is no gain to
+  // state, so the gain fields are left as they were rather than invented.
+  const cost=isFinite(parseFloat(pos.totalCost))&&parseFloat(pos.totalCost)!==0
+    ? parseFloat(pos.totalCost)
+    : ((parseFloat(pos.pricePaid)||parseFloat(pos.costPerShare)||0)*qty);
+  pos.lastPrice=px;
+  pos.value=parseFloat((px*qty).toFixed(2));
+  if(isFinite(prev)&&prev>0){
+    pos.change=parseFloat((px-prev).toFixed(4));
+    pos.changePct=parseFloat(((px-prev)/prev*100).toFixed(2));
+    pos.daysGain=parseFloat(((px-prev)*qty).toFixed(2));
+  }
+  if(cost){
+    pos.totalGain=parseFloat((pos.value-cost).toFixed(2));
+    pos.totalGainPct=parseFloat(((pos.value-cost)/Math.abs(cost)*100).toFixed(2));
+  }
+  pos.pricedAt=new Date().toISOString();
+  return true;
+}
+
+async function portfolioRefreshPrices(btn){
+  const q=portfolioQuotableSymbols();
+  if(!q.symbols.length){toast('No stock positions to price.','warn',6000);return;}
+  const label=btn?btn.textContent:'';
+  if(btn){btn.disabled=true;}
+  const quotes={}, failed=[];
+  for(let i=0;i<q.symbols.length;i++){
+    const sym=q.symbols[i];
+    if(btn)btn.textContent='Pricing '+(i+1)+'/'+q.symbols.length+' \u2014 '+sym;
+    try{
+      const r=await avGet({function:'GLOBAL_QUOTE',symbol:sym});
+      const g=(r&&(r['Global Quote']||r.globalQuote))||{};
+      const px=parseFloat(g['05. price']);
+      const pc=parseFloat(g['08. previous close']);
+      if(isFinite(px)&&px>0)quotes[sym]={price:px,prev:pc};
+      else failed.push(sym);
+    }catch(e){ failed.push(sym); }
+  }
+  let done=0;
+  const h=state.stockHoldings||{};
+  Object.keys(h).forEach(function(an){
+    ((h[an]||{}).positions||[]).forEach(function(p){
+      const qt=p&&p.symbol&&quotes[p.symbol];
+      if(qt&&portfolioApplyQuote(p,qt.price,qt.prev))done++;
+    });
+  });
+  if(btn){btn.disabled=false;btn.textContent=label;}
+  if(!done){
+    toast('No prices came back \u2014 nothing was changed.','err',9000);
+    return;
+  }
+  state.settings.portfolioPricedAt=new Date().toISOString();
+  saveState();
+  try{renderAll();}catch(e){}
+  toast('\u2713 Repriced '+done+' position'+(done!==1?'s':'')
+    +(failed.length?(' \u00b7 '+failed.length+' had no quote: '+failed.slice(0,6).join(', ')):'')
+    +(q.skipped.length?(' \u00b7 '+q.skipped.length+' option'
+      +(q.skipped.length!==1?'s':'')+' left at their imported figures'):''),
+    failed.length?'warn':'ok',12000);
 }
 
 function posClass(p){
