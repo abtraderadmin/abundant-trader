@@ -7033,6 +7033,117 @@ function mbgDayRank(plans){
     .sort(function(a,b){return b.score-a.score;});
 }
 
+// ── MBG-Options: the real contract ─────────────────────────────────────
+// Everything above plans against the stock. This turns it into a contract
+// that actually exists on the board, at a price that can actually be filled.
+//
+// The chain comes from HISTORICAL_OPTIONS, which is the prior session. For a
+// same-day contract on a stock that has already moved, yesterday's premium is
+// a guide and not a quote, so it is labelled as one rather than presented as
+// live. atOptFetchChainRows already guards against the sample chain the plan
+// returns when it is not entitled.
+
+// The expiry on the board nearest to what the plan wants. Same-day means the
+// soonest listed; a week out means the first expiry at or beyond that day.
+function mbgPickExpiry(expiries,wantDays,todayISO){
+  const list=(expiries||[]).filter(Boolean).slice().sort();
+  if(!list.length)return null;
+  const base=todayISO||new Date().toISOString().slice(0,10);
+  const today=new Date(base+'T00:00:00Z').getTime();
+  const want=today+(+wantDays||0)*86400000;
+  // Never an expiry already past: a contract that expired is not a trade.
+  // Beyond that, nearest to the horizon asked for — reaching past a usable
+  // weekly to a monthly costs premium the day trade does not need.
+  let best=null,bestGap=Infinity;
+  list.forEach(function(d){
+    const t=new Date(d+'T00:00:00Z').getTime();
+    if(t<today)return;
+    const gap=Math.abs(t-want);
+    if(gap<bestGap){bestGap=gap;best=d;}
+  });
+  return best;
+}
+
+// The listed strike nearest what the plan asked for. Chains are not evenly
+// spaced, so rounding to the half dollar is not enough on its own.
+function mbgPickStrike(rows,expiry,type,wantStrike){
+  const want=parseFloat(wantStrike);
+  if(!isFinite(want))return null;
+  const t=String(type||'').toLowerCase();
+  const cands=(rows||[]).filter(function(r){
+    return String(r.expiration)===String(expiry)
+      && String(r.type||'').toLowerCase()===t
+      && isFinite(parseFloat(r.strike));
+  });
+  if(!cands.length)return null;
+  let best=null,gap=Infinity;
+  cands.forEach(function(r){
+    const g=Math.abs(parseFloat(r.strike)-want);
+    if(g<gap){gap=g;best=r;}
+  });
+  return best?{row:best, strike:parseFloat(best.strike),
+    offBy:Math.round(gap*100)/100} : null;
+}
+
+// Attach the real contract to a day plan. Pure, so it can be tested without
+// touching the network.
+function mbgAttachChain(plan,rows,opts){
+  if(!plan)return plan;
+  const o=opts||{};
+  const type=plan.direction==='PUT'?'put':'call';
+  const expiries=[...new Set((rows||[]).map(function(r){return r.expiration;}).filter(Boolean))];
+  if(!expiries.length){
+    plan.chainNote='No chain came back for '+plan.sym+'.';
+    return plan;
+  }
+  const exp=mbgPickExpiry(expiries, o.wantDays!=null?o.wantDays:0, o.todayISO);
+  const pick=mbgPickStrike(rows,exp,type,plan.strike);
+  if(!pick){
+    plan.chainNote='No '+type+' listed near $'+plan.strike+' for '+exp+'.';
+    return plan;
+  }
+  const r=pick.row;
+  const fill=(typeof atOptLegFill==='function')?atOptLegFill(r,'long'):null;
+  const ask=parseFloat(r.ask), bid=parseFloat(r.bid);
+  plan.chain={expiry:exp, strike:pick.strike, type:type,
+    strikeOffBy:pick.offBy,
+    bid:isFinite(bid)?bid:null, ask:isFinite(ask)?ask:null,
+    mark:fill?Math.round(fill.mark*100)/100:null,
+    openInterest:fill?fill.oi:(+r.open_interest||+r.oi||0),
+    delta:fill&&fill.delta!=null?fill.delta:null,
+    spreadPct:fill&&fill.spreadPct!=null?Math.round(fill.spreadPct*10)/10:null,
+    asOf:'prior session close — a guide, not a live quote'};
+  // Re-run the whole contract plan on the real ask.
+  if(isFinite(ask)&&ask>0){
+    const re=mbgDayPlan({sym:plan.sym,dir:plan.direction,price:plan.price,
+      movedPct:plan.movedPct,normalPct:plan.normalPct,scanners:plan.scanners,
+      src:plan.src},
+      Object.assign({},o,{ask:ask,bid:isFinite(bid)?bid:undefined}));
+    if(re&&re.contract){ plan.contract=re.contract; plan.size=re.size;
+      plan.riskDollars=re.riskDollars; plan.rewardDollars=re.rewardDollars; }
+    if(re&&re.blocks)re.blocks.forEach(function(b){
+      if(plan.blocks.indexOf(b)<0)plan.blocks.push(b);});
+  }
+  // Liquidity, in the class's own terms.
+  const oi=plan.chain.openInterest;
+  if(oi!=null&&oi<200)plan.flags.push('open interest '+oi+' — thin');
+  if(pick.offBy>0.75)plan.flags.push('nearest listed strike is $'+pick.offBy
+    +' from the one the move justifies');
+  return plan;
+}
+
+// The async wrapper: fetch the board, then price the plan from it.
+async function mbgPriceFromChain(plan,opts){
+  if(!plan||!plan.sym)return plan;
+  try{
+    const rows=await atOptFetchChainRows(plan.sym,(opts||{}).force);
+    return mbgAttachChain(plan,rows,opts);
+  }catch(e){
+    plan.chainNote='Could not price '+plan.sym+': '+((e&&e.message)||'chain failed');
+    return plan;
+  }
+}
+
 // ── MBG swings ─────────────────────────────────────────
 // A different method from the SPY side. Entry and target are chart zones the
 // trader reads (weekly levels first, then daily inside them) -- the app does
