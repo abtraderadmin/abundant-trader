@@ -183,6 +183,29 @@ t('the same ticker in two boxes is kept once',()=>{
   assert.strictEqual(r.length,1);
 });
 
+t('a section heading is never read as a ticker',()=>{
+  // The alarm block is preceded on the real page by:
+  //     \ud83d\udd14 BIG MOVE ALARM
+  //     Catch the big runs as they happen
+  // Those lines were being absorbed into the first row, and the ticker was
+  // taken as the first all-caps token in it \u2014 so WYY, the one candidate the
+  // gate blocks, was filed as "BIG". The ticker is the token next to the move.
+  const r=parse(['\ud83d\udd14 BIG MOVE ALARM','Catch the big runs as they happen',
+    '\ud83d\udd07 Turn sound on','4:02','WYY',
+    "\u25bc Down 14.5% since the open \u00b7 normal day 4.3% \u00b7 still making new lows \u00b7 2 of Robyn's scanners agree"
+    ].join('\n'));
+  assert.strictEqual(r.length,1,'read '+r.length+' rows: '+r.map(x=>x.sym).join(','));
+  assert.strictEqual(r[0].sym,'WYY','heading text became the ticker: '+r[0].sym);
+  assert.strictEqual(r[0].movedPct,14.5);
+  assert.strictEqual(r[0].normalPct,4.3);
+});
+
+t('the room\'s headings yield no rows of their own',()=>{
+  assert.strictEqual(parse(['DAY TRADES','MARKET RIGHT NOW','THE CLASSIC WAY',
+    'MOVING MOST RIGHT NOW','SAVED BY YOU','PICK WHERE TO GO',
+    'ROOM READER'].join('\n')).length,0);
+});
+
 t('the room\'s own prose and headings yield nothing',()=>{
   assert.strictEqual(parse(['Good afternoon.','Buyers are in control.','',
     '71 stocks rising and 19 falling in the last 15 minutes. Weakest: Chips \u22128.3%.',

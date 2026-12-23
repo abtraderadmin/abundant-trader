@@ -6945,7 +6945,11 @@ function mbgRoomRows(text){
   };
   const isNoise=function(l){
     return /^Show all \d+$/i.test(l) || /^last alert /i.test(l)
-      || /^(Running|Still pushing)$/i.test(l);
+      || /^(Running|Still pushing)$/i.test(l)
+      // A section heading: several all-caps words, no price and no figure.
+      // "BIG MOVE ALARM" must never be mistaken for a ticker.
+      || (/^[A-Z][A-Z\s&'\u2019.\-]{4,}$/.test(l) && /\s/.test(l)
+          && l.indexOf('$')<0 && !/\d/.test(l));
   };
   const recs=[]; let cur=null, box=null, afterAlert=false;
   const flush=function(){ if(cur&&cur.parts.length)recs.push(cur); cur=null; };
@@ -6985,7 +6989,10 @@ function mbgParseRoom(text){
     const boxDir=box?(/^\u25b2/.test(box)?'CALL':'PUT'):null;
     const boxName=box?box.replace(/^[\u25b2\u25bc]\s*/,''):null;
     // Big Move Alarm — the richest row: it carries "normal day".
-    const alarm=line.match(/\b([A-Z][A-Z.\-]{0,5})\b.*?(Up|Down)\s+([\d.]+)%\s+since the open.*?normal day\s+([\d.]+)%/i);
+    // The ticker is the all-caps token immediately BEFORE the move, not the
+    // first one in the row. Any heading text that slipped in sits earlier, so
+    // matching the first would read "BIG MOVE ALARM" as the ticker BIG.
+    const alarm=line.match(/([A-Z][A-Z.\-]{0,5})\s*[\u25b2\u25bc]?\s*(Up|Down)\s+([\d.]+)%\s+since the open.*?normal day\s+([\d.]+)%/i);
     if(alarm){
       const scan=line.match(/(\d+)\s+of Robyn.s scanners agree/i);
       push({sym:alarm[1], dir:/up/i.test(alarm[2])?'CALL':'PUT',
