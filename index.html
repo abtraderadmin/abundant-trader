@@ -7144,6 +7144,181 @@ async function mbgPriceFromChain(plan,opts){
   }
 }
 
+// ── MBG-Options: the day shortlist on screen ───────────────────────────
+// Nothing is pasted here. Candidates arrive as discoveries with source
+// 'mbg_room', written while the room is read during market hours, and come
+// down the normal opportunities sync. This panel plans and ranks whatever
+// arrived, and says plainly when nothing has.
+
+const MBG_ROOM_SRC='mbg_room';
+
+// Today's candidates, newest session first. A stale day is shown with its
+// date rather than silently passed off as today's room.
+function mbgRoomCandidates(){
+  const all=Array.isArray(state.discoveries)?state.discoveries:[];
+  const mine=all.filter(function(o){return (o.source||'')===MBG_ROOM_SRC;});
+  if(!mine.length)return {rows:[],day:null};
+  let day=null;
+  mine.forEach(function(o){ const d=o.analysisDate||''; if(d>(day||''))day=d; });
+  return {rows:mine.filter(function(o){return (o.analysisDate||'')===day;}), day:day};
+}
+
+// A discovery row back into the shape mbgDayPlan wants.
+function mbgRoomToCand(o){
+  return {sym:o.ticker||'', dir:(o.direction||'').toUpperCase()==='PUT'?'down':'up',
+    price:+o.price||0,
+    movedPct:(o.movedPct!=null?+o.movedPct:null),
+    normalPct:(o.normalPct!=null?+o.normalPct:null),
+    scanners:(o.scanners!=null?+o.scanners:0),
+    src:o.roomSrc||'alarm'};
+}
+
+function mbgRoomSize(){
+  const v=parseFloat((state.settings&&state.settings.mbgRoomSize)||0);
+  return isFinite(v)&&v>0?v:500;
+}
+function mbgRoomSetSize(el){
+  const v=parseFloat(el&&el.value);
+  state.settings=state.settings||{};
+  state.settings.mbgRoomSize=isFinite(v)&&v>0?v:500;
+  saveState(); mbgRenderRoom();
+}
+
+// Price the shortlist off the real board. Explicit rather than automatic:
+// it costs API calls, and what comes back is the prior session's premium, so
+// it should happen when she is actually looking at the list.
+async function mbgRoomPriceAll(btn){
+  const got=mbgRoomCandidates();
+  if(!got.rows.length)return;
+  const was=btn?btn.textContent:'';
+  if(btn){btn.disabled=true;btn.textContent='Pricing\u2026';}
+  const pos=mbgRoomSize();
+  let done=0,failed=0;
+  const top=mbgDayRank(got.rows.map(function(o){
+    try{return mbgDayPlan(mbgRoomToCand(o),{positionDollars:pos,todayISO:got.day});}
+    catch(e){return null;}
+  }).filter(Boolean)).slice(0,5);
+  for(const pl of top){
+    // A blocked candidate is not worth an API call.
+    if(pl.blocks&&pl.blocks.length)continue;
+    try{
+      const priced=await mbgPriceFromChain(pl,{positionDollars:pos,wantDays:0,
+        todayISO:got.day});
+      const row=got.rows.filter(function(o){return (o.ticker||'')===pl.sym;})[0];
+      if(row&&priced&&priced.chain){ row.chain=priced.chain; done++; }
+      else failed++;
+    }catch(e){ failed++; }
+  }
+  saveState();
+  if(btn){btn.disabled=false;btn.textContent=was;}
+  mbgRenderRoom();
+  if(typeof toast==='function')
+    toast(done?('\u2713 Priced '+done+' from the board'
+        +(failed?(' \u00b7 '+failed+' could not be priced'):''))
+      :'No contracts came back \u2014 nothing was priced.');
+}
+
+function mbgRenderRoom(){
+  const host=document.getElementById('mbg-room-panel'); if(!host)return;
+  const open=(typeof atRollupOpen==='function')?atRollupOpen('mbgRoom',true):true;
+  const got=mbgRoomCandidates();
+  const head=function(body){
+    host.innerHTML='<div style="border:1px solid var(--border2);border-radius:8px;'
+      +'overflow:hidden">'
+      +'<div onclick="atRollupToggle(\'mbgRoom\',this)" style="cursor:pointer;'
+      +'padding:8px 11px;background:var(--bg2);font-size:11px;font-weight:700;'
+      +'letter-spacing:.04em;display:flex;justify-content:space-between">'
+      +'<span>MBG-OPTIONS — DAY TRADES ROOM SHORTLIST</span>'
+      +'<span>'+(open?'−':'+')+'</span></div>'
+      +(open?('<div style="padding:10px 11px">'+body+'</div>'):'')
+      +'</div>';
+  };
+
+  if(!got.rows.length){
+    head('<div style="font-size:11px;color:var(--fg3);line-height:1.6">'
+      +'No room candidates have arrived yet. These are read from the Day Trades '
+      +'Room during market hours and pushed in — there is nothing to paste.'
+      +'<br><span style="color:var(--fg4)">Big Move Alarm rows are the ones worth '
+      +'reading first: they carry “normal day”, which is what the size and '
+      +'the strike are built from.</span></div>');
+    return;
+  }
+
+  const today=new Date().toISOString().slice(0,10);
+  const stale=got.day&&got.day!==today;
+  const pos=mbgRoomSize();
+  let plans=[];
+  got.rows.forEach(function(o){
+    try{
+      const pl=mbgDayPlan(mbgRoomToCand(o),{positionDollars:pos,todayISO:got.day});
+      if(pl){ pl._oppId=o.id; if(o.chain)pl.chain=o.chain; plans.push(pl); }
+    }catch(e){}
+  });
+  plans=mbgDayRank(plans);
+  const top=plans.slice(0,5), rest=plans.length-top.length;
+
+  const money=function(n){return '$'+Math.abs(n).toFixed(0);};
+  const card=function(p,i){
+    const blocked=p.blocks&&p.blocks.length;
+    return '<div style="border:1px solid '+(blocked?'var(--border2)':'var(--accent)')
+      +';border-radius:7px;padding:9px 10px;margin-bottom:7px;'
+      +(blocked?'opacity:.72':'')+'">'
+      +'<div style="display:flex;justify-content:space-between;align-items:baseline">'
+      +'<span style="font-weight:700;font-size:13px">'+(i+1)+'. '+p.sym
+      +' <span style="font-size:11px;color:var(--fg3)">'+p.direction+'</span></span>'
+      +'<span style="font-size:10px;color:var(--fg3)">'
+      +(p.scanners?(p.scanners+' scanner'+(p.scanners===1?'':'s')):'')+'</span></div>'
+      +(blocked
+        ? '<div style="font-size:11px;color:var(--warn);margin-top:5px;line-height:1.5">'
+          +'<b>Blocked.</b> '+p.blocks.join(' ')+'</div>'
+        : '<div style="font-size:11px;margin-top:5px;line-height:1.6">'
+          +'<b>'+(p.chain?('$'+p.chain.strike+' '+p.chain.type+' '+p.chain.expiry)
+                         :('$'+p.strike+' '+(p.direction==='PUT'?'put':'call')))+'</b>'
+          +(p.contract&&p.contract.ask!=null
+            ? ' at '+money(p.contract.ask)+'.'+String(Math.round(p.contract.ask*100)%100).padStart(2,'0')
+            : '')
+          +(p.contract?('<br>Stop '+p.contract.stopPrice.toFixed(2)
+             +' · target '+p.contract.targetLo.toFixed(2)
+             +'–'+p.contract.targetHi.toFixed(2)
+             +' <span style="color:var(--fg4)">(of the premium)</span>'):'')
+          +(p.size?('<br>'+p.size.contracts+' contract'+(p.size.contracts===1?'':'s')
+             +' · '+money(p.riskDollars)+' at risk'):'')
+          +(p.roomLeft!=null?('<br><span style="color:var(--fg3)">moved '+p.movedPct
+             +'% of a '+p.normalPct+'% normal day</span>'):'')
+          +'</div>')
+      +((p.flags&&p.flags.length)
+        ?('<div style="font-size:10px;color:var(--fg3);margin-top:5px;line-height:1.5">'
+          +p.flags.join(' · ')+'</div>'):'')
+      +(p.chain&&p.chain.asOf
+        ?('<div style="font-size:10px;color:var(--fg4);margin-top:4px">'
+          +p.chain.asOf+'</div>'):'')
+      +'</div>';
+  };
+
+  head(
+    (stale?('<div style="font-size:11px;color:var(--warn);margin-bottom:8px">'
+      +'This is the room as of '+got.day+', not today. Read it again while the '
+      +'market is open before trading any of it.</div>'):'')
+    +'<div style="font-size:11px;color:var(--fg3);margin-bottom:8px">'
+      +got.rows.length+' candidate'+(got.rows.length===1?'':'s')+' from '+got.day
+      +' · position size <input type="number" value="'+pos+'" min="50" step="50" '
+      +'onchange="mbgRoomSetSize(this)" style="width:74px;font-size:11px;padding:2px 5px;'
+      +'background:var(--bg2);border:1px solid var(--border2);border-radius:4px;'
+      +'color:var(--fg)">'
+      +'<button onclick="mbgRoomPriceAll(this)" style="margin-left:8px;font-size:10px;'
+      +'padding:3px 8px;background:var(--bg2);border:1px solid var(--border2);'
+      +'border-radius:4px;color:var(--fg);cursor:pointer">PRICE FROM BOARD</button>'
+      +'</div>'
+    +(top.some(function(p){return !p.chain&&!(p.blocks&&p.blocks.length);})
+      ?('<div style="font-size:10px;color:var(--fg4);margin-bottom:7px;line-height:1.5">'
+        +'Strikes below are the ones the move justifies. Press <b>Price from '
+        +'board</b> to pull the real contracts, stops and dollar risk.</div>'):'')
+    +top.map(card).join('')
+    +(rest>0?('<div style="font-size:10px;color:var(--fg4)">'+rest
+      +' more ranked below these.</div>'):'')
+  );
+}
+
 // ── MBG swings ─────────────────────────────────────────
 // A different method from the SPY side. Entry and target are chart zones the
 // trader reads (weekly levels first, then daily inside them) -- the app does
@@ -7626,9 +7801,11 @@ function renderArcherPanel(){
       </div>
       <div id="archer-rg-out">${renderRGHtml(null)}</div>
       <div id="mbg-spy-panel" style="margin-top:12px"></div>
+      <div id="mbg-room-panel" style="margin-top:12px"></div>
     </div>
   `;
   try{ mbgRenderSpy(); }catch(e){}
+  try{ mbgRenderRoom(); }catch(e){}
 }
 
 // ── MBG panel inside ARCHER ────────────────────────────────
