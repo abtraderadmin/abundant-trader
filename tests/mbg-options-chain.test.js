@@ -151,5 +151,49 @@ t('a blocked plan stays blocked after pricing — the board does not rescue it',
   assert.ok(J('_b').blocks.length>0,'blocks: '+JSON.stringify(J('_b').blocks));
 });
 
+console.log('\u2014 when the board has nothing for today');
+
+// CAMT, read off the room on 22 Dec 2026, has no weekly or same-day options
+// at all: the soonest expiry is 2027-01-15, strikes are \$5 apart, and the
+// nearest put is \$6.80 on a 26% spread. The picker would otherwise hand back
+// a 24-day contract and price it as though it were today's.
+const FAR=JSON.stringify([
+  {expiration:'2027-01-15',strike:'80',type:'put',bid:'5.00',ask:'6.80',open_interest:'1286'},
+  {expiration:'2027-01-15',strike:'75',type:'put',bid:'1.45',ask:'5.10',open_interest:'330'},
+  {expiration:'2027-02-19',strike:'80',type:'put',bid:'7.00',ask:'8.90',open_interest:'400'}
+]);
+
+t('a day trade with no weekly on the board is blocked, with the reason',()=>{
+  w.eval(`window._f=mbgAttachChain(
+    mbgDayPlan({sym:'CAMT',dir:'down',price:79.53,movedPct:3.0,normalPct:4.0,
+      scanners:2,src:'alarm'},{positionDollars:500,todayISO:'2026-12-22'}),
+    ${FAR},{positionDollars:500,wantDays:0,todayISO:'2026-12-22'})`);
+  const f=J('_f');
+  assert.ok(f.blocks.some(b=>/not day-tradeable as an option/.test(b)),
+    'a 24-day contract was offered for a day trade: '+JSON.stringify(f.blocks));
+  assert.ok(f.blocks.some(b=>/2027-01-15/.test(b)),
+    'the block does not say which expiry is the nearest');
+});
+
+t('the gap is recorded so the reason can be checked',()=>{
+  assert.strictEqual(J('_f').chain.expiryGapDays,24);
+});
+
+t('a swing out a month is NOT blocked by the same board',()=>{
+  w.eval(`window._g=mbgAttachChain(
+    mbgDayPlan({sym:'CAMT',dir:'down',price:79.53,movedPct:3.0,normalPct:4.0,
+      scanners:2,src:'alarm'},{positionDollars:500,todayISO:'2026-12-22'}),
+    ${FAR},{positionDollars:500,wantDays:24,todayISO:'2026-12-22'})`);
+  const g=J('_g');
+  assert.ok(!g.blocks.some(b=>/not day-tradeable/.test(b)),
+    'a monthly contract was blocked for a trade that wanted a month');
+});
+
+t('a wide spread on that contract still reaches the flags',()=>{
+  const f=J('_f');
+  assert.ok((f.flags.length+f.blocks.length)>1,
+    'only one thing was said about a contract that fails on several counts');
+});
+
 console.log(fails?('\n'+fails+' failure(s)'):'\nmbg-options-chain: all green');
 process.exit(fails?1:0);

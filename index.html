@@ -7219,11 +7219,27 @@ function mbgAttachChain(plan,rows,opts){
     plan.chainNote='No '+type+' listed near $'+plan.strike+' for '+exp+'.';
     return plan;
   }
+  // How far the nearest listed expiry is from the one asked for. Many of the
+  // room's movers are small and mid caps with no weeklies at all: the nearest
+  // contract can be a month out. Handing that back for a day trade, priced and
+  // sized as though it were today's, is the quiet failure worth catching.
+  const wantD=(o.wantDays!=null?+o.wantDays:0);
+  const base=o.todayISO||atLocalDay();
+  const gapDays=Math.round(
+    (new Date(exp+'T00:00:00Z').getTime()
+     -(new Date(base+'T00:00:00Z').getTime()+wantD*86400000))/86400000);
+  if(wantD<=1&&gapDays>7){
+    plan.blocks.push('No same-day or weekly contract exists \u2014 the nearest '
+      +'expiry is '+exp+', '+gapDays+' days out. This is not day-tradeable as '
+      +'an option, whatever the chart says.');
+  }else if(gapDays>7){
+    plan.flags.push('nearest expiry is '+gapDays+' days later than asked for');
+  }
   const r=pick.row;
   const fill=(typeof atOptLegFill==='function')?atOptLegFill(r,'long'):null;
   const ask=parseFloat(r.ask), bid=parseFloat(r.bid);
   plan.chain={expiry:exp, strike:pick.strike, type:type,
-    strikeOffBy:pick.offBy,
+    strikeOffBy:pick.offBy, expiryGapDays:gapDays,
     bid:isFinite(bid)?bid:null, ask:isFinite(ask)?ask:null,
     mark:fill?Math.round(fill.mark*100)/100:null,
     openInterest:fill?fill.oi:(+r.open_interest||+r.oi||0),
