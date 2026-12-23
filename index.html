@@ -6773,7 +6773,7 @@ function renderTransactionJournal(){
 }
 
 // ══════════════════════════════════════════════════════════════
-// \u2550\u2550 MBG ENGINE \u2014 Modern Black Girl / Robyn levels \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
+// ══ MBG ENGINE — Modern Black Girl / Robyn levels ════════════════
 // Pure level arithmetic, verified in doc 27 against 108 posted SPY calls from
 // Oct 16 to Dec 16 2026. The offsets are FLAT -- the same $0.40 at SPY 689 and
 // at SPY 773 -- so they are constants, not a function of price or ATR. 107 of
@@ -6783,7 +6783,7 @@ function renderTransactionJournal(){
 //
 // This answers "where do the numbers go", not "should I take it". ARCHER
 // answers the second question and leaves its three level boxes to be typed by
-// hand; this fills them. The two are not a confirmation pair -- doc 28 \u00a76
+// hand; this fills them. The two are not a confirmation pair -- doc 28 §6
 // explains why their agreement is largely the same evidence twice.
 const MBG={
   SPY:{ cp1:0.40, tp1:0.70, stop:0.40 },
@@ -6875,7 +6875,7 @@ function mbgSize(positionDollars,ask){
     atCheckpoint1:atCp1, runners:contracts-atCp1, note:''};
 }
 
-// Grade, as the posted record actually assigns it (doc 27 \u00a7A5): Reversal is
+// Grade, as the posted record actually assigns it (doc 27 §A5): Reversal is
 // the only setup that earns B and never earns A; every other setup earns A or
 // C; C is the downgrade for chop, not a setup of its own.
 function mbgGrade(setup,conditionsClean){
@@ -6897,7 +6897,143 @@ function mbgRegimeFlag(direction,trend){
     +'where puts made 92% of the money \u2014 it says little about this case.';
 }
 
-// \u2500\u2500 MBG swings \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// ── MBG-OPTIONS — day-trade candidates from the Day Trades Room ────────
+// The room already ranks. Its Top 10 weights cross-scanner agreement, and the
+// Big Move Alarm carries the one number that matters for sizing a day trade:
+// "normal day", which is how far the stock usually travels. What the room does
+// not know is anything about this account — the risk cap, what is already
+// held, what was rejected, whether a contract can be bought in the price band
+// the class teaches. That gate is what this adds.
+//
+// The SPY offsets do NOT transfer. ±0.40 is flat for SPY and meaningless on a
+// $5 stock or a $400 one. For everything else the class gives a different
+// rule, and it is the one implemented here (Day Trading, Part 05):
+//   "If the stock moves about 5 points a day and has already moved 2, look
+//    about 3 points out from the at-the-money strike."
+//   "Pick what the stock can reach, not what you hope it reaches."
+
+// A pasted row from the Big Move Alarm, the Top 10, or All scanners.
+function mbgParseRoom(text){
+  const out=[]; const seen={};
+  const push=function(o){ if(!o.sym||seen[o.sym])return; seen[o.sym]=1; out.push(o); };
+  String(text||'').split(/\r?\n/).forEach(function(raw){
+    const line=raw.trim(); if(!line)return;
+    // Big Move Alarm — the richest row: it carries "normal day".
+    const alarm=line.match(/\b([A-Z][A-Z.\-]{0,5})\b[^\n]*?(Up|Down)\s+([\d.]+)%\s+since the open[^\n]*?normal day\s+([\d.]+)%/i);
+    if(alarm){
+      const scan=line.match(/(\d+)\s+of Robyn.s scanners agree/i);
+      push({sym:alarm[1], dir:/up/i.test(alarm[2])?'CALL':'PUT',
+        movedPct:parseFloat(alarm[3]), normalPct:parseFloat(alarm[4]),
+        scanners:scan?+scan[1]:1,
+        stillGoing:/still making new (highs|lows)/i.test(line),
+        biggerThanNormal:/bigger than a normal day/i.test(line),
+        src:'alarm'});
+      return;
+    }
+    // All scanners: "MP $42.43 2:25 ×61 +14.5%"
+    const sc=line.match(/^([A-Z][A-Z.\-]{0,5})\s+\$([\d,.]+)[^\n]*?×(\d+)(?:[^\n]*?([+\u2212-][\d.]+)%)?/);
+    if(sc){
+      push({sym:sc[1], price:parseFloat(sc[2].replace(/,/g,'')), alerts:+sc[3],
+        movedPct: sc[4]?Math.abs(parseFloat(sc[4].replace(/\u2212/,'-'))):null,
+        dir: sc[4]?(/^[+]/.test(sc[4])?'CALL':'PUT'):null, src:'scanners'});
+      return;
+    }
+    // Top 10: "HIW Other · $30.00 +4.7% last 15 min"
+    const top=line.match(/^(?:#\d+\s+)?([A-Z][A-Z.\-]{0,5})\b[^\n]*?\$([\d,.]+)[^\n]*?([+\u2212-][\d.]+)%/);
+    if(top){
+      const mv=parseFloat(top[3].replace(/\u2212/,'-'));
+      push({sym:top[1], price:parseFloat(top[2].replace(/,/g,'')),
+        movedPct:Math.abs(mv), dir:mv>=0?'CALL':'PUT', src:'top10'});
+    }
+  });
+  return out;
+}
+
+// What the stock can still reach today. A move already past a normal day has
+// no room left, and the class says so outright: it stops you buying a
+// contract the stock cannot reach.
+function mbgRoomLeft(movedPct,normalPct){
+  const m=Math.abs(parseFloat(movedPct)), n=parseFloat(normalPct);
+  if(!isFinite(m)||!isFinite(n)||n<=0)return null;
+  const left=Math.max(0,n-m);
+  return {leftPct:Math.round(left*100)/100, usedPct:Math.round(m/n*1000)/10, spent:left<=0};
+}
+
+// The plan for one candidate. Targets and stops are on the CONTRACT, not the
+// stock — that is how the class frames a day trade ("aiming for 20–30% on a
+// trade, repeated") and how its risk planner sizes one ("max loss per losing
+// trade is twenty percent of the position").
+function mbgDayPlan(c,opts){
+  if(!c||!c.sym)return null;
+  const o=opts||{};
+  const px=parseFloat(c.price!=null?c.price:o.price);
+  const room=mbgRoomLeft(c.movedPct,c.normalPct);
+  const r2=n=>Math.round(n*100)/100;
+  const dir=c.dir||'CALL', sgn=dir==='PUT'?-1:1;
+  const out={sym:c.sym, direction:dir, price:isFinite(px)?r2(px):null,
+    scanners:c.scanners||null, src:c.src,
+    movedPct:c.movedPct!=null?Math.abs(c.movedPct):null,
+    normalPct:c.normalPct!=null?c.normalPct:null,
+    roomLeftPct:room?room.leftPct:null, dayRangeUsedPct:room?room.usedPct:null,
+    blocks:[], flags:[]};
+  if(isFinite(px)&&room){
+    const pts=px*room.leftPct/100;
+    out.roomLeftPts=r2(pts);
+    out.strike=r2(Math.round((px+sgn*pts)*2)/2);   // nearest half dollar
+    out.reachTarget=r2(px+sgn*pts);
+  }
+  if(room&&room.spent){
+    out.blocks.push('Already past a normal day ('+Math.abs(c.movedPct)+'% against '
+      +c.normalPct+'%). The class calls this buying a contract the stock cannot reach today.');
+  } else if(room&&room.usedPct>=75){
+    out.flags.push('about '+room.usedPct+'% of a normal day is already gone');
+  }
+  if(c.stillGoing===false)out.flags.push('no longer making new '+(dir==='CALL'?'highs':'lows'));
+  if(c.scanners!=null&&c.scanners<2)
+    out.flags.push('only '+c.scanners+' scanner on it — the room weights agreement');
+  const pos=parseFloat(o.positionDollars), ask=parseFloat(o.ask);
+  const stopPct=isFinite(parseFloat(o.stopPct))?parseFloat(o.stopPct):20;
+  const tgtLo=isFinite(parseFloat(o.targetLoPct))?parseFloat(o.targetLoPct):20;
+  const tgtHi=isFinite(parseFloat(o.targetHiPct))?parseFloat(o.targetHiPct):30;
+  if(isFinite(ask)&&ask>0){
+    const chk=mbgContractCheck(ask,o.bid);
+    out.contract={ask:r2(ask), stopPct:stopPct,
+      stopPrice:r2(ask*(1-stopPct/100)),
+      targetLo:r2(ask*(1+tgtLo/100)), targetHi:r2(ask*(1+tgtHi/100)),
+      targetPct:tgtLo+'–'+tgtHi+'%',
+      verdict:chk.verdict, notes:chk.notes, spreadPct:chk.spreadPct};
+    if(chk.verdict==='no-bid')out.blocks.push('The contract has a $0 bid — nobody is buying it.');
+    if(isFinite(pos)&&pos>0){
+      const sz=mbgSize(pos,ask);
+      out.size=sz;
+      if(sz&&sz.contracts>0){
+        out.riskDollars=r2(sz.spend*stopPct/100);
+        out.rewardDollars=r2(sz.spend*tgtLo/100);
+      }
+    }
+  }
+  return out;
+}
+
+// Rank what survives. Coherence and agreement come from the room; room-left
+// and the account gates come from here. Anything blocked sorts last rather
+// than disappearing — a spent move is worth seeing.
+function mbgDayRank(plans){
+  const score=function(p){
+    if(p.blocks.length)return -1;
+    let s=0;
+    if(p.roomLeftPct!=null)s+=Math.min(40,p.roomLeftPct*8);
+    if(p.scanners)s+=Math.min(30,p.scanners*10);
+    if(p.dayRangeUsedPct!=null)s+=Math.max(0,20-p.dayRangeUsedPct/5);
+    s-=p.flags.length*6;
+    if(p.contract&&p.contract.verdict==='ok')s+=10;
+    return Math.max(0,Math.round(s));
+  };
+  return (plans||[]).map(function(p){p.score=score(p);return p;})
+    .sort(function(a,b){return b.score-a.score;});
+}
+
+// ── MBG swings ─────────────────────────────────────────
 // A different method from the SPY side. Entry and target are chart zones the
 // trader reads (weekly levels first, then daily inside them) -- the app does
 // not invent them. Everything after that is arithmetic.
@@ -8439,7 +8575,7 @@ function renderPortfolioHoldings(){
   try{spyGLPanelEl();}catch(e){}
 }
 
-// \u2500\u2500 PRICE REFRESH \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// ── PRICE REFRESH ─────────────────────────────────────────
 // Value, total gain and day's gain came only from the CSV, so the only way to
 // see a current figure was to export the portfolio again -- daily, to learn a
 // price. But the holding itself does not change when a price does: shares and
@@ -13664,7 +13800,7 @@ const NAME_TO_TICKER={'HECLA':'HL'};
 // on separate lines, and another as "Mar" + "19, 2027" -- month, day and year
 // all split. Find the month, then the first "DD, YYYY" or bare day and year
 // after it.
-// \u2500\u2500 WHAT AN IMPORT COULD NOT USE \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// ── WHAT AN IMPORT COULD NOT USE ───────────────────────────
 // Swept every importer: all but one returned a bare list, with no channel of
 // any kind for rows it refused. A line that does not match the shape is
 // skipped and vanishes, and the screen reports what it did take as though
@@ -17413,7 +17549,7 @@ function spyGLApplyOthers(add,acct){
   });
 }
 
-// \u2500\u2500 ONE FILE, ONE PASS \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// ── ONE FILE, ONE PASS ─────────────────────────────────────
 // One export can hold three different things at once: sessions the app has
 // never seen, sessions it has but recorded wrongly, and positions that are
 // not day trades at all. Each had its own button, each button handled one of
@@ -19866,10 +20002,10 @@ function atRulePanelEl(){
   return el;
 }
 
-// \u2550\u2550 BROKER RECONCILIATION \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
+// ══ BROKER RECONCILIATION ═══════════════════════════
 // The drift this fixes: the order export carries no fee column, so the import
 // subtracts a per-contract commission of its own. The broker's dashboard
-// reports Closed P&L that its own Account Balance moves by exactly \u2014 so that
+// reports Closed P&L that its own Account Balance moves by exactly — so that
 // figure is already net of whatever the firm charges. Subtracting a second
 // commission puts every session below the broker by (contracts x rate), every
 // week, in the same direction, and nothing in the app ever noticed.
@@ -19936,7 +20072,7 @@ function futAppSessions(acct){
 }
 
 // The comparison itself. Every broker session and every app session appears,
-// including days one side has and the other does not \u2014 a session missing
+// including days one side has and the other does not — a session missing
 // entirely is the failure the old plug number was hiding best.
 function futReconcile(acct,brokerRows){
   const app=futAppSessions(acct);
@@ -20062,7 +20198,7 @@ function atRuleRender(){
   +'</div>';
 }
 
-// \u2500\u2500 The reconcile panel \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// ── The reconcile panel ──────────────────────────────────
 // Paste stays on state so a check survives a reload and a second account can
 // be pasted without losing the first.
 function futReconSet(acct,v){
@@ -20075,8 +20211,8 @@ function futReconClear(acct){ futReconSet(acct,''); }
 // Every futures account, closed and blown ones included. atActiveFutAccts is
 // the wrong list here: it answers "which account can take a NEW trade", and
 // reconciling is reading history, not opening a position. A blown account's
-// money is gone and stays out of every total \u2014 that is settled elsewhere and
-// unchanged \u2014 but its trades are still in the log and still carry the
+// money is gone and stays out of every total — that is settled elsewhere and
+// unchanged — but its trades are still in the log and still carry the
 // commission the import applied, so it still needs correcting. The CSV import
 // already lists closed accounts the same way.
 function futReconNames(){
