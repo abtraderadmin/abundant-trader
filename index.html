@@ -6773,6 +6773,194 @@ function renderTransactionJournal(){
 }
 
 // ══════════════════════════════════════════════════════════════
+// \u2550\u2550 MBG ENGINE \u2014 Modern Black Girl / Robyn levels \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
+// Pure level arithmetic, verified in doc 27 against 108 posted SPY calls from
+// Oct 16 to Dec 16 2026. The offsets are FLAT -- the same $0.40 at SPY 689 and
+// at SPY 773 -- so they are constants, not a function of price or ATR. 107 of
+// 108 Checkpoint 1s were exactly 0.40, 104 of 108 TP1s exactly 0.70, and all
+// 43 numeric stops exactly 0.40 on the opposite side. Strike was the nearest
+// whole dollar in 118 of 118.
+//
+// This answers "where do the numbers go", not "should I take it". ARCHER
+// answers the second question and leaves its three level boxes to be typed by
+// hand; this fills them. The two are not a confirmation pair -- doc 28 \u00a76
+// explains why their agreement is largely the same evidence twice.
+const MBG={
+  SPY:{ cp1:0.40, tp1:0.70, stop:0.40 },
+  // Contract price guidance from the 30-Minutes-a-Day class.
+  PRICE:{ sweetLo:0.25, sweetHi:0.60, line:1.00, pricey:2.00, maxSpreadPct:10 },
+  SWING:{ minWeeks:2, addWeeks:1, lanes:{quick:10, swing:30, big:80} }
+};
+
+function mbgDirSign(d){
+  const t=String(d||'').toUpperCase();
+  if(t==='CALL'||t==='LONG'||t==='BULLISH')return 1;
+  if(t==='PUT'||t==='SHORT'||t==='BEARISH')return -1;
+  return 0;
+}
+
+// The SPY plan. Everything below follows from one price and one direction.
+function mbgSpyPlan(price,direction){
+  const px=parseFloat(price), sgn=mbgDirSign(direction);
+  if(!isFinite(px)||px<=0||!sgn)return null;
+  const r2=n=>Math.round(n*100)/100;
+  const cp1=r2(px+sgn*MBG.SPY.cp1);
+  const tp1=r2(px+sgn*MBG.SPY.tp1);
+  return {
+    entry:r2(px),
+    direction:sgn>0?'CALL':'PUT',
+    checkpoint1:cp1,
+    tp1:tp1,
+    // Three stages, read off the posted record: the trade opens with a hard
+    // stop, moves to breakeven once Checkpoint 1 is reached, and only then to
+    // Checkpoint 1 itself at TP1. 65 of the 108 display the last two stages
+    // as "entry until TP1, then Checkpoint 1".
+    stop:r2(px-sgn*MBG.SPY.stop),
+    stopLadder:[
+      {at:'entry',     stop:r2(px-sgn*MBG.SPY.stop), note:'initial'},
+      {at:'checkpoint1',stop:r2(px),                 note:'breakeven'},
+      {at:'tp1',       stop:cp1,                     note:'Checkpoint 1 locked'}
+    ],
+    // TP2 is always a named chart level in the record, never an offset, so it
+    // cannot be computed. Returned as a slot for market data to fill.
+    tp2:null,
+    tp2Options:["today's high","today's low","yesterday's high","yesterday's low",
+                'the 200 SMA','rides the trend'],
+    strike:Math.round(px),
+    optType:sgn>0?'C':'P',
+    expiry:'same-day (0DTE)',
+    scaleAtCheckpoint1:'one third'
+  };
+}
+
+// What the class says a tradeable contract looks like. Advisory, never a block.
+function mbgContractCheck(ask,bid){
+  const a=parseFloat(ask);
+  const notes=[]; let verdict='ok';
+  if(isFinite(a)&&a>0){
+    if(a>=MBG.PRICE.pricey){ verdict='pricey';
+      notes.push('$'+a.toFixed(2)+' is around the "pricey" mark \u2014 typical of mornings; your money buys fewer contracts'); }
+    else if(a>MBG.PRICE.line){ verdict='over-the-line';
+      notes.push('over the $1.00 guideline ($'+(a*100).toFixed(0)+' a contract)'); }
+    else if(a>=MBG.PRICE.sweetLo&&a<=MBG.PRICE.sweetHi){
+      notes.push('in the $0.25\u2013$0.60 sweet spot'); }
+  }
+  const b=parseFloat(bid);
+  let spreadPct=null;
+  if(isFinite(a)&&isFinite(b)&&a>0&&b>=0){
+    const mid=(a+b)/2;
+    if(b<=0){ verdict='no-bid'; notes.push('bid is $0 \u2014 nobody is buying. Skip it.'); }
+    else if(mid>0){
+      spreadPct=Math.round((a-b)/mid*1000)/10;
+      if(spreadPct>MBG.PRICE.maxSpreadPct){
+        if(verdict==='ok')verdict='wide-spread';
+        notes.push('bid/ask is '+spreadPct+'% of mid \u2014 the class aims for under '
+          +MBG.PRICE.maxSpreadPct+'%, filled near the middle');
+      }
+    }
+  }
+  return {verdict,notes,spreadPct};
+}
+
+// Contracts the position buys at the ask, and the one-third scale.
+function mbgSize(positionDollars,ask){
+  const pos=parseFloat(positionDollars), a=parseFloat(ask);
+  if(!isFinite(pos)||pos<=0||!isFinite(a)||a<=0)return null;
+  const per=a*100;
+  const contracts=Math.floor(pos/per);
+  if(contracts<1)return {contracts:0,perContract:per,spend:0,atCheckpoint1:0,runners:0,
+    note:'one contract costs $'+per.toFixed(0)+', which is more than the position allows'};
+  const atCp1=Math.floor(contracts/3);
+  return {contracts, perContract:per, spend:Math.round(contracts*per*100)/100,
+    atCheckpoint1:atCp1, runners:contracts-atCp1, note:''};
+}
+
+// Grade, as the posted record actually assigns it (doc 27 \u00a7A5): Reversal is
+// the only setup that earns B and never earns A; every other setup earns A or
+// C; C is the downgrade for chop, not a setup of its own.
+function mbgGrade(setup,conditionsClean){
+  const s=String(setup||'').toLowerCase();
+  if(!s)return null;
+  if(!conditionsClean)return 'C';
+  return /reversal/.test(s)?'B':'A';
+}
+
+// doc 28: the whole tracked record is one falling regime, and puts made 92%
+// of the money. A trade against the prevailing trend is the case the record
+// says nothing about, so it is flagged rather than scored.
+function mbgRegimeFlag(direction,trend){
+  const d=mbgDirSign(direction), t=mbgDirSign(trend);
+  if(!d||!t)return null;
+  if(d===t)return null;
+  return 'This is a '+(d>0?'call in a falling':'put in a rising')+' market. '
+    +'The tracked record that these levels come from is one sustained downtrend, '
+    +'where puts made 92% of the money \u2014 it says little about this case.';
+}
+
+// \u2500\u2500 MBG swings \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+// A different method from the SPY side. Entry and target are chart zones the
+// trader reads (weekly levels first, then daily inside them) -- the app does
+// not invent them. Everything after that is arithmetic.
+
+// "How many points it usually moves in a day", over the last 1-2 weeks, with
+// overextended candles skipped. The class says "a candle way bigger than the
+// rest" without giving a number; 2x the median range is this app's reading of
+// that, and it is reported so the choice is visible rather than hidden.
+function mbgMovePerDay(candles,lookback){
+  const n=lookback||10;
+  const rows=(candles||[]).slice(-n)
+    .map(c=>({hi:parseFloat(c.high!=null?c.high:c.hi), lo:parseFloat(c.low!=null?c.low:c.lo)}))
+    .filter(c=>isFinite(c.hi)&&isFinite(c.lo)&&c.hi>=c.lo)
+    .map(c=>c.hi-c.lo);
+  if(!rows.length)return null;
+  const sorted=rows.slice().sort((a,b)=>a-b);
+  const mid=sorted.length%2 ? sorted[(sorted.length-1)/2]
+            : (sorted[sorted.length/2-1]+sorted[sorted.length/2])/2;
+  const cut=mid*2;
+  const kept=rows.filter(r=>r<=cut);
+  const used=kept.length?kept:rows;
+  const avg=used.reduce((a,b)=>a+b,0)/used.length;
+  return {movePerDay:Math.round(avg*100)/100, used:used.length,
+    skipped:rows.length-used.length, median:Math.round(mid*100)/100};
+}
+
+function mbgSwingPlan(entry,target,candles,opts){
+  const e=parseFloat(entry), t=parseFloat(target);
+  if(!isFinite(e)||!isFinite(t)||e<=0||t<=0||e===t)return null;
+  const o=opts||{};
+  const r2=n=>Math.round(n*100)/100;
+  const isPut=t<e;
+  const move=Math.abs(t-e);
+  const mp=mbgMovePerDay(candles,o.lookback);
+  const daysToTarget=(mp&&mp.movePerDay>0)?Math.ceil(move/mp.movePerDay):null;
+  const lane=String(o.lane||'swing').toLowerCase();
+  const clockDays=MBG.SWING.lanes[lane]||MBG.SWING.lanes.swing;
+  // Two weeks is the floor; otherwise what the chart says plus one more week,
+  // which the class states outright.
+  const weeksFromChart=daysToTarget!=null
+    ? Math.ceil(daysToTarget/5)+MBG.SWING.addWeeks : null;
+  const weeks=Math.max(MBG.SWING.minWeeks, weeksFromChart||MBG.SWING.minWeeks,
+    lane==='quick'?2:Math.ceil(clockDays/5)+MBG.SWING.addWeeks);
+  return {
+    entry:r2(e), target:r2(t), direction:isPut?'PUT':'CALL',
+    move:r2(move),
+    // Strike is halfway to the target -- "start price plus half the move,
+    // minus for puts". Verified on EXPE 270->300 = 285, LMT = 625,
+    // URBN 70->60 = 65 put.
+    strike:r2(isPut ? e-move/2 : e+move/2),
+    movePerDay: mp?mp.movePerDay:null,
+    candlesUsed: mp?mp.used:0,
+    candlesSkipped: mp?mp.skipped:0,
+    daysToTarget,
+    expiryWeeks:weeks,
+    lane, clockDays,
+    // The swing stop triggers on a CLOSE past the level, never an intraday
+    // touch. Coding it as a touch would stop out trades the method keeps.
+    stopRule:'close beyond the stop level, not an intraday touch',
+    scale:'half at Checkpoint 1, safety line to entry, the rest at TP2'
+  };
+}
+
 //  ARCHER ENGINE — ARCHER / AIM / DRAW / RELEASE
 //  Applied to SPY (ETF) via Alpha Vantage TIME_SERIES_INTRADAY
 // ══════════════════════════════════════════════════════════════
@@ -7190,8 +7378,71 @@ function renderArcherPanel(){
         </div>
       </div>
       <div id="archer-rg-out">${renderRGHtml(null)}</div>
+      <div id="mbg-spy-panel" style="margin-top:12px"></div>
     </div>
   `;
+  try{ mbgRenderSpy(); }catch(e){}
+}
+
+// ── MBG panel inside ARCHER ────────────────────────────────
+// ARCHER says whether and which way; its three level boxes are typed by hand.
+// This fills them from the MBG rules -- but only boxes that are empty, so a
+// level the trader has already decided is never overwritten by a refresh.
+function mbgFillArcher(force){
+  const px=archerSt.currentPrice;
+  const dir=archerSt.qualDir||null;
+  if(!px||!dir){toast('Refresh ARCHER first \u2014 MBG needs a price and a direction.','warn',7000);return;}
+  const plan=mbgSpyPlan(px,dir);
+  if(!plan)return;
+  const set=(id,v)=>{const el=document.getElementById(id); if(!el)return false;
+    if(!force&&String(el.value||'').trim()!=='')return false;
+    el.value=v; return true;};
+  const filled=[set('archer-entry',plan.entry),set('archer-stop',plan.stop),
+    set('archer-clear',plan.checkpoint1)].filter(Boolean).length;
+  try{archerUpdateRiskGate();}catch(e){}
+  try{mbgRenderSpy();}catch(e){}
+  if(force)toast('\u2713 Levels set from the MBG rules.','ok',6000);
+  else if(!filled)toast('Your levels are already filled \u2014 nothing was changed.','ok',6000);
+}
+
+function mbgRenderSpy(){
+  const host=document.getElementById('mbg-spy-panel'); if(!host)return;
+  const px=archerSt.currentPrice, dir=archerSt.qualDir;
+  if(!px||!dir){ host.innerHTML=''; return; }
+  const p=mbgSpyPlan(px,dir); if(!p){host.innerHTML='';return;}
+  const regime=mbgRegimeFlag(dir, archerSt.ARCHER_STATE);
+  const grade=mbgGrade(archerSt.drawData&&archerSt.drawData.setupFamily,
+    archerSt.ARCHER_STATE==='BULLISH'||archerSt.ARCHER_STATE==='BEARISH');
+  const row=(k,v,c)=>'<div style="display:flex;justify-content:space-between;gap:10px;'
+    +'padding:3px 0;font-size:11px"><span style="color:var(--fg3)">'+k+'</span>'
+    +'<span style="font-family:var(--mono);color:'+(c||'var(--fg2)')+'">'+v+'</span></div>';
+  host.innerHTML=
+    '<div style="border:1px solid var(--border2);border-radius:8px;padding:11px 12px;background:var(--s2)">'
+    +'<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:7px">'
+      +'<b style="font-size:12px;color:var(--gold)">MBG levels \u00b7 '+p.direction+'</b>'
+      +'<button onclick="mbgFillArcher(true)" style="font-size:10px;padding:3px 9px;border-radius:6px;'
+        +'border:1px solid var(--gold);background:transparent;color:var(--gold);cursor:pointer">'
+        +'Set the boxes above</button></div>'
+    +row('Entry','$'+fmt(p.entry,2))
+    +row('Checkpoint 1 \u00b7 one third off','$'+fmt(p.checkpoint1,2),'var(--green)')
+    +row('TP1 \u00b7 stop moves up','$'+fmt(p.tp1,2),'var(--green)')
+    +row('Stop \u00b7 initial','$'+fmt(p.stop,2),'var(--red)')
+    +row('\u2192 at Checkpoint 1','$'+fmt(p.entry,2)+' (breakeven)','var(--fg3)')
+    +row('\u2192 at TP1','$'+fmt(p.checkpoint1,2),'var(--fg3)')
+    +row('Contract','SPY '+p.strike+p.optType+' \u00b7 same-day')
+    +(grade?row('Grade this setup would carry',grade,grade==='A'?'var(--green)':grade==='B'?'var(--gold)':'var(--fg3)'):'')
+    +'<div style="margin-top:7px;font-size:10px;color:var(--fg3);line-height:1.6">'
+      +'TP2 is always a named chart level in the record \u2014 today\u2019s high or low, '
+      +'yesterday\u2019s, the 200 SMA, or it rides the trend. It is not computed.</div>'
+    +(grade==='B'?'<div style="margin-top:7px;padding:7px 9px;border-radius:6px;'
+      +'border:1px solid var(--gold);background:rgba(245,158,11,.08);font-size:10px;'
+      +'line-height:1.6;color:var(--fg2)">Reversals are the B bucket, and B is the '
+      +'weakest in the tracked record \u2014 profit factor 1.22 against 8.48 for A. '
+      +'The desk calls A and B the main plan; the record does not support that.</div>':'')
+    +(regime?'<div style="margin-top:7px;padding:7px 9px;border-radius:6px;'
+      +'border:1px solid var(--red);background:rgba(244,63,94,.08);font-size:10px;'
+      +'line-height:1.6;color:var(--fg2)">'+regime+'</div>':'')
+    +'</div>';
 }
 
 // ── Session helpers ───────────────────────────────────────────
