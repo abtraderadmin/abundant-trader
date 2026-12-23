@@ -306,10 +306,14 @@ t('a call in a bearish regime carries the caveat',()=>{
   assert.match(w.document.getElementById('mbg-spy-panel').innerHTML,/92%/);
 });
 
-t('with nothing to show the panel empties rather than throwing',()=>{
-  w.eval('archerSt.currentPrice=null; archerSt.qualDir=null;');
+t('with nothing to show the panel prompts rather than going blank',()=>{
+  // Was asserted empty. A blank panel is indistinguishable from a broken one
+  // — which is exactly how this shipped and why it looked missing.
+  w.eval('archerSt.currentPrice=null; archerSt.qualDir=null; archerSt.mbgDirPick=null;');
   w.eval('mbgRenderSpy()');
-  assert.strictEqual(w.document.getElementById('mbg-spy-panel').innerHTML,'');
+  const h=w.document.getElementById('mbg-spy-panel').innerHTML;
+  assert.ok(h.length>0,'the panel went blank');
+  assert.match(h,/press Refresh/);
 });
 
 t('every handler the panel names is callable from global scope',()=>{
@@ -326,6 +330,84 @@ t('renderArcherPanel still runs, and now mounts the MBG panel',()=>{
   // The existing engine must keep working — this is the "without breaking" test.
   assert.match(String(w.eval('renderArcherPanel')),/mbgRenderSpy/);
   assert.doesNotThrow(()=>w.eval('renderArcherPanel()'));
+});
+
+console.log('\u2014 the panel shows up when ARCHER has not qualified anything');
+
+t('a WAIT verdict with no direction still renders the levels',()=>{
+  // The failure this fixes: ARCHER sat at WAIT with qualDir null, so the
+  // panel returned empty and nothing appeared at all.
+  archerBoxes();
+  w.eval('archerSt.mbgDirPick=null; archerSt.qualDir=null;');
+  w.eval('archerSt.ARCHER_STATE="BEARISH"; archerSt.currentPrice=727.62;');
+  w.eval('mbgRenderSpy()');
+  const h=w.document.getElementById('mbg-spy-panel').innerHTML;
+  assert.ok(h.length>0,'the panel was empty with no direction from ARCHER');
+  assert.match(h,/727\.22/);     // a put: Checkpoint 1 at -0.40
+  assert.match(h,/728\.02/);     // stop at +0.40
+});
+
+t('a bearish 1H bias draws puts, a bullish one draws calls',()=>{
+  w.eval('archerSt.mbgDirPick=null; archerSt.qualDir=null;');
+  w.eval('archerSt.ARCHER_STATE="BEARISH";');
+  assert.strictEqual(w.eval('mbgDir()'),'PUT');
+  w.eval('archerSt.ARCHER_STATE="BULLISH";');
+  assert.strictEqual(w.eval('mbgDir()'),'CALL');
+});
+
+t('ARCHER\u2019s own verdict outranks the bias',()=>{
+  w.eval('archerSt.mbgDirPick=null; archerSt.qualDir="SHORT"; archerSt.ARCHER_STATE="BULLISH";');
+  assert.strictEqual(w.eval('mbgDir()'),'PUT');
+});
+
+t('what the trader picks outranks everything',()=>{
+  w.eval('archerSt.qualDir="LONG"; archerSt.ARCHER_STATE="BULLISH";');
+  w.eval('mbgSetDir("PUT")');
+  assert.strictEqual(w.eval('mbgDir()'),'PUT');
+  w.eval('archerSt.mbgDirPick=null;');
+});
+
+t('with no signal at all it shows calls and says to tap PUT',()=>{
+  w.eval('archerSt.mbgDirPick=null; archerSt.qualDir=null; archerSt.ARCHER_STATE="NEUTRAL";');
+  w.eval('archerSt.currentPrice=727.62;');
+  w.eval('mbgRenderSpy()');
+  const h=w.document.getElementById('mbg-spy-panel').innerHTML;
+  assert.match(h,/Tap PUT to flip/);
+});
+
+t('the panel says where the direction came from',()=>{
+  w.eval('archerSt.mbgDirPick=null; archerSt.qualDir=null; archerSt.ARCHER_STATE="BEARISH";');
+  w.eval('archerSt.currentPrice=727.62;');
+  w.eval('mbgRenderSpy()');
+  assert.match(w.document.getElementById('mbg-spy-panel').innerHTML,
+    /1H bias .* has not qualified/);
+});
+
+t('with no price it says to press Refresh rather than rendering nothing',()=>{
+  w.eval('archerSt.currentPrice=null;');
+  w.eval('mbgRenderSpy()');
+  assert.match(w.document.getElementById('mbg-spy-panel').innerHTML,/press Refresh/);
+});
+
+t('filling works without a qualified verdict',()=>{
+  const g=archerBoxes();
+  ['archer-entry','archer-stop','archer-clear'].forEach(i=>g(i).value='');
+  w.eval('archerSt.mbgDirPick=null; archerSt.qualDir=null;');
+  w.eval('archerSt.ARCHER_STATE="BEARISH"; archerSt.currentPrice=727.62;');
+  w.eval('mbgFillArcher(false)');
+  assert.strictEqual(g('archer-entry').value,'727.62');
+  assert.strictEqual(g('archer-stop').value,'728.02');
+  assert.strictEqual(g('archer-clear').value,'727.22');
+});
+
+t('the direction buttons are callable from global scope',()=>{
+  w.eval('archerSt.currentPrice=727.62;');
+  w.eval('mbgRenderSpy()');
+  const h=w.document.getElementById('mbg-spy-panel').innerHTML;
+  const names=(h.match(/on\w+="([a-zA-Z_$][\w$]*)\(/g)||[])
+    .map(x=>x.replace(/^on\w+="/,'').replace(/\($/,''));
+  assert.ok(names.indexOf('mbgSetDir')>=0,'no direction toggle rendered');
+  names.forEach(n=>assert.strictEqual(w.eval('typeof '+n),'function',n+' is not callable'));
 });
 
 console.log(fails?('\n'+fails+' failure(s)'):'\nmbg-engine: all green');
