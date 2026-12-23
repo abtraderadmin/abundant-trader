@@ -6912,14 +6912,80 @@ function mbgRegimeFlag(direction,trend){
 //    about 3 points out from the at-the-money strike."
 //   "Pick what the stock can reach, not what you hope it reaches."
 
-// A pasted row from the Big Move Alarm, the Top 10, or All scanners.
+// Rows read off the Day Trades Room. Every view renders one row across
+// SEVERAL lines, and each view splits them differently, so this rebuilds the
+// logical rows before anything tries to read them.
+//
+//   Big Move Alarm        Top 10 / sectors      All scanners
+//   4:02                  #1                    MP $42.43
+//   WYY                   HIW                   2:25
+//   ▼ Down 14.5% · ...     Other · $30.00        ×61
+//                         +4.7%                 +14.5%
+//                         last 15 min
+//
+// Note the time sits BEFORE the ticker in the alarm and AFTER it in a scanner
+// box, so a bare time begins a new row only when the row being built already
+// has one. Written against the real page text, captured 22 Dec 2026 — an
+// earlier version assumed single-line rows, passed its own tests, and read
+// zero rows off the live page.
+function mbgRoomRows(text){
+  const lines=String(text||'').split(/\r?\n/)
+    .map(function(l){return l.replace(/^[\s\u2606\u2605\u2730]+/,'').trim();})
+    .filter(Boolean);
+  const isTime=function(l){return /^\d{1,2}:\d{2}$/.test(l);};
+  const isRank=function(l){return /^#\d+$/.test(l);};
+  const isTicker=function(l){return /^[A-Z][A-Z.\-]{0,5}$/.test(l);};
+  // "MP $42.43" — a scanner-box row carries its ticker and price together.
+  const isSelfRow=function(l){return /^[A-Z][A-Z.\-]{0,5}\s+\$[\d,.]/.test(l);};
+  // A scanner box heading: an arrow, then words. Not an alarm detail line,
+  // which also starts with an arrow but carries the move.
+  const isBox=function(l){
+    return /^[\u25b2\u25bc]\s*[A-Za-z]/.test(l) && l.length<60
+      && l.indexOf('%')<0 && !/since the open/i.test(l);
+  };
+  const isNoise=function(l){
+    return /^Show all \d+$/i.test(l) || /^last alert /i.test(l)
+      || /^(Running|Still pushing)$/i.test(l);
+  };
+  const recs=[]; let cur=null, box=null, afterAlert=false;
+  const flush=function(){ if(cur&&cur.parts.length)recs.push(cur); cur=null; };
+  lines.forEach(function(l){
+    if(isBox(l)){ flush(); box=l; afterAlert=false; return; }
+    if(/^last alert /i.test(l)){ afterAlert=true; return; }
+    // The bare count printed under a box heading is not a row.
+    if(afterAlert&&/^\d{1,4}$/.test(l)){ afterAlert=false; return; }
+    afterAlert=false;
+    if(isNoise(l))return;
+    if(isRank(l)||isSelfRow(l)
+       ||(isTime(l)&&(!cur||cur.hasTime))
+       ||(isTicker(l)&&(!cur||cur.hasTicker))){
+      flush();
+      cur={parts:[l], box:box,
+           hasTicker:isTicker(l)||isSelfRow(l), hasTime:isTime(l)};
+      return;
+    }
+    if(!cur){ cur={parts:[l], box:box, hasTicker:false, hasTime:false}; }
+    if(isTicker(l))cur.hasTicker=true;
+    if(isTime(l))cur.hasTime=true;
+    if(cur.parts[0]!==l)cur.parts.push(l);
+  });
+  flush();
+  return recs.map(function(r){return {text:r.parts.join(' '), box:r.box};});
+}
+
+// A row from the Big Move Alarm, the Top 10, or All scanners.
 function mbgParseRoom(text){
   const out=[]; const seen={};
   const push=function(o){ if(!o.sym||seen[o.sym])return; seen[o.sym]=1; out.push(o); };
-  String(text||'').split(/\r?\n/).forEach(function(raw){
-    const line=raw.trim(); if(!line)return;
+  const num=function(x){return parseFloat(String(x).replace(/\u2212/,'-'));};
+  mbgRoomRows(text).forEach(function(rec){
+    const line=rec.text, box=rec.box||null;
+    // A scanner box names its own direction and setup, which is the only
+    // direction a row with no percentage has.
+    const boxDir=box?(/^\u25b2/.test(box)?'CALL':'PUT'):null;
+    const boxName=box?box.replace(/^[\u25b2\u25bc]\s*/,''):null;
     // Big Move Alarm — the richest row: it carries "normal day".
-    const alarm=line.match(/\b([A-Z][A-Z.\-]{0,5})\b[^\n]*?(Up|Down)\s+([\d.]+)%\s+since the open[^\n]*?normal day\s+([\d.]+)%/i);
+    const alarm=line.match(/\b([A-Z][A-Z.\-]{0,5})\b.*?(Up|Down)\s+([\d.]+)%\s+since the open.*?normal day\s+([\d.]+)%/i);
     if(alarm){
       const scan=line.match(/(\d+)\s+of Robyn.s scanners agree/i);
       push({sym:alarm[1], dir:/up/i.test(alarm[2])?'CALL':'PUT',
@@ -6931,19 +6997,43 @@ function mbgParseRoom(text){
       return;
     }
     // All scanners: "MP $42.43 2:25 ×61 +14.5%"
-    const sc=line.match(/^([A-Z][A-Z.\-]{0,5})\s+\$([\d,.]+)[^\n]*?×(\d+)(?:[^\n]*?([+\u2212-][\d.]+)%)?/);
+    const sc=line.match(/^([A-Z][A-Z.\-]{0,5})\s+\$([\d,.]+).*?\u00d7(\d+)(?:.*?([+\u2212-][\d.]+)%)?/);
     if(sc){
       push({sym:sc[1], price:parseFloat(sc[2].replace(/,/g,'')), alerts:+sc[3],
-        movedPct: sc[4]?Math.abs(parseFloat(sc[4].replace(/\u2212/,'-'))):null,
-        dir: sc[4]?(/^[+]/.test(sc[4])?'CALL':'PUT'):null, src:'scanners'});
+        movedPct: sc[4]?Math.abs(num(sc[4])):null,
+        // The box states the direction of the move it caught; the percentage
+        // is how far the stock has travelled, on its own baseline. In
+        // "Opened Down, Now Coming Back Up" the percentage is still negative
+        // while the move being caught is up, so the box wins for direction and
+        // the percentage is kept for magnitude only. Where they disagree that
+        // is surfaced rather than quietly resolved.
+        dir: boxDir||(sc[4]?(/^[+]/.test(sc[4])?'CALL':'PUT'):null),
+        dirFrom: boxDir?'box':(sc[4]?'move':null),
+        dirConflict: !!(boxDir&&sc[4]
+          &&boxDir!==(/^[+]/.test(sc[4])?'CALL':'PUT')),
+        box:boxName, setup:boxName, src:'scanners'});
       return;
     }
-    // Top 10: "HIW Other · $30.00 +4.7% last 15 min"
-    const top=line.match(/^(?:#\d+\s+)?([A-Z][A-Z.\-]{0,5})\b[^\n]*?\$([\d,.]+)[^\n]*?([+\u2212-][\d.]+)%/);
+    // Top 10. The row carries two percentages and they mean different things:
+    //   "+4.7% last 15 min"  — the momentum the room ranks on
+    //   "+5.9% today"        — how much of the day is already spent
+    // The second is the one the strike and the room-left check are built from,
+    // so take it by its label rather than by whichever appears first.
+    const top=line.match(/^(?:#(\d+)\s+)?([A-Z][A-Z.\-]{0,5})\b.*?\$([\d,.]+)/);
     if(top){
-      const mv=parseFloat(top[3].replace(/\u2212/,'-'));
-      push({sym:top[1], price:parseFloat(top[2].replace(/,/g,'')),
-        movedPct:Math.abs(mv), dir:mv>=0?'CALL':'PUT', src:'top10'});
+      const day=line.match(/([+\u2212-][\d.]+)%\s*(?:\n|\s)*today/i);
+      const fif=line.match(/([+\u2212-][\d.]+)%\s*(?:\n|\s)*last 15 min/i);
+      const mvRaw=day?num(day[1]):(fif?num(fif[1]):null);
+      if(mvRaw===null)return;
+      const scan=line.match(/(\d+)\s+scanner/i);
+      push({sym:top[2], rank:top[1]?+top[1]:null,
+        price:parseFloat(top[3].replace(/,/g,'')),
+        movedPct:Math.abs(mvRaw), dir:mvRaw>=0?'CALL':'PUT',
+        last15Pct: fif?num(fif[1]):null,
+        scanners: scan?+scan[1]:0,
+        stillGoing:/still pushing|making new (highs|lows)/i.test(line),
+        robynAlerted:/robyn alerted it/i.test(line),
+        src:'top10'});
     }
   });
   return out;
@@ -7251,7 +7341,13 @@ function mbgRenderRoom(){
   got.rows.forEach(function(o){
     try{
       const pl=mbgDayPlan(mbgRoomToCand(o),{positionDollars:pos,todayISO:got.day});
-      if(pl){ pl._oppId=o.id; if(o.chain)pl.chain=o.chain; plans.push(pl); }
+      if(pl){ pl._oppId=o.id; if(o.chain)pl.chain=o.chain;
+        if(o.setup)pl.setup=o.setup;
+        if(o.dirConflict)pl.flags.push('its box says '+pl.direction
+          +' while the day figure points the other way \u2014 check the chart');
+        if(o.movedPct==null)pl.flags.push('no move figure on this row, so how '
+          +'much of the day is left is unknown');
+        plans.push(pl); }
     }catch(e){}
   });
   plans=mbgDayRank(plans);
@@ -7268,6 +7364,8 @@ function mbgRenderRoom(){
       +' <span style="font-size:11px;color:var(--fg3)">'+p.direction+'</span></span>'
       +'<span style="font-size:10px;color:var(--fg3)">'
       +(p.scanners?(p.scanners+' scanner'+(p.scanners===1?'':'s')):'')+'</span></div>'
+      +(p.setup?('<div style="font-size:10px;color:var(--fg3);margin-top:2px">'
+        +p.setup+'</div>'):'')
       +(blocked
         ? '<div style="font-size:11px;color:var(--warn);margin-top:5px;line-height:1.5">'
           +'<b>Blocked.</b> '+p.blocks.join(' ')+'</div>'

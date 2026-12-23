@@ -29,10 +29,34 @@ const plan=(c,o)=>J('mbgDayPlan('+JSON.stringify(c)+','+JSON.stringify(o||{})+')
 
 console.log('— reading the room');
 
-t('a Big Move Alarm row yields direction, move, normal day and agreement',()=>{
-  const r=parse("4:02\tWYY\t▼ Down 14.5% since the open · normal day 4.3% · "
-    +"still making new lows · 2 of Robyn's scanners agree");
-  assert.strictEqual(r.length,1);
+// These fixtures are the room's REAL text, captured from the page on
+// 22 Dec 2026. The room renders one row across several LINES, not as one
+// tab-separated line — an earlier version of this parser was written against
+// an assumed single-line shape, passed its own tests, and read zero rows off
+// the actual page. So the fixtures below are kept verbatim.
+const ALARM_REAL=[
+  '4:02','WYY',
+  "\u25bc Down 14.5% since the open \u00b7 normal day 4.3% \u00b7 still making new lows \u00b7 2 of Robyn's scanners agree",
+  '\ud83d\udd25 Bigger than a normal day',
+  '3:58','LSCC',
+  "\u25b2 Up 3.5% since the open \u00b7 normal day 5.4% \u00b7 still making new highs \u00b7 2 of Robyn's scanners agree",
+  'Running',
+  '2:26','AXON',
+  '\u25bc Down 2.5% since the open \u00b7 normal day 3.3% \u00b7 still making new lows',
+  'Running'
+].join('\n');
+
+const TOP10_REAL=[
+  '\u2606','#1','HIW','Other \u00b7 $30.00','+4.7%','last 15 min','+5.9%','today',
+  'Still pushing','making new highs now',
+  '\u2606','#2','CHPT','Other \u00b7 $12.77','+4.4%','last 15 min','\u22120.8%','today',
+  'Still pushing \u00b7 1 scanner',
+  'making new highs now \u00b7 Robyn alerted it \u00b7 first alert 10:00'
+].join('\n');
+
+t('the real multi-line Big Move Alarm block is read',()=>{
+  const r=parse(ALARM_REAL);
+  assert.strictEqual(r.length,3,'read '+r.length+' of 3 real alarm rows');
   assert.strictEqual(r[0].sym,'WYY');
   assert.strictEqual(r[0].dir,'PUT');
   assert.strictEqual(r[0].movedPct,14.5);
@@ -42,36 +66,128 @@ t('a Big Move Alarm row yields direction, move, normal day and agreement',()=>{
 });
 
 t('an up row is a call',()=>{
-  const r=parse("3:58 LSCC ▲ Up 3.5% since the open · normal day 5.4% · "
-    +"still making new highs · 2 of Robyn's scanners agree");
-  assert.strictEqual(r[0].dir,'CALL');
-  assert.strictEqual(r[0].normalPct,5.4);
+  const r=parse(ALARM_REAL);
+  const l=r.filter(x=>x.sym==='LSCC')[0];
+  assert.strictEqual(l.dir,'CALL');
+  assert.strictEqual(l.normalPct,5.4);
 });
 
-t('"bigger than a normal day" is captured',()=>{
-  const r=parse("4:02 WYY ▼ Down 14.5% since the open · normal day 4.3% · "
-    +"2 of Robyn's scanners agree · 🔥 Bigger than a normal day");
-  assert.strictEqual(r[0].biggerThanNormal,true);
+t('"bigger than a normal day" is captured from the line that follows it',()=>{
+  assert.strictEqual(parse(ALARM_REAL)[0].biggerThanNormal,true);
 });
 
-t('an All-scanners row yields price and alert count',()=>{
-  const r=parse('MP $42.43 2:25 ×61 +14.5%');
-  assert.strictEqual(r[0].sym,'MP');
-  assert.strictEqual(r[0].price,42.43);
-  assert.strictEqual(r[0].alerts,61);
-  assert.strictEqual(r[0].dir,'CALL');
+t('a row with no scanner line is not credited with agreement it never had',()=>{
+  const a=parse(ALARM_REAL).filter(x=>x.sym==='AXON')[0];
+  assert.strictEqual(a.scanners,1);
 });
 
-t('a Top 10 row yields price and direction',()=>{
-  const r=parse('#1 HIW Other · $30.00 +4.7% last 15 min');
+t('the real multi-line Top 10 block is read, with price',()=>{
+  const r=parse(TOP10_REAL);
+  assert.strictEqual(r.length,2,'read '+r.length+' of 2 real Top 10 rows');
   assert.strictEqual(r[0].sym,'HIW');
   assert.strictEqual(r[0].price,30);
-  assert.strictEqual(r[0].dir,'CALL');
+  assert.strictEqual(r[0].rank,1);
 });
 
-t('the same ticker pasted twice is kept once',()=>{
-  const r=parse('MP $42.43 2:25 ×61 +14.5%\nMP $42.40 2:26 ×62 +14.4%');
+t('a Top 10 row takes TODAY\'s move, not the 15-minute one',()=>{
+  // CHPT is up 4.4% in the last 15 minutes but DOWN 0.8% on the day. The room
+  // ranks it on momentum; how much of the day is spent is the other number,
+  // and it is the one the strike and the room-left check are built from.
+  const c=parse(TOP10_REAL).filter(x=>x.sym==='CHPT')[0];
+  assert.strictEqual(c.movedPct,0.8,'took the 15-minute figure instead of today\'s');
+  assert.strictEqual(c.dir,'PUT','a stock down on the day was read as a call');
+  assert.strictEqual(c.last15Pct,4.4,'the 15-minute move is dropped rather than kept');
+});
+
+t('a Top 10 scanner count and Robyn alert are captured',()=>{
+  const c=parse(TOP10_REAL).filter(x=>x.sym==='CHPT')[0];
+  assert.strictEqual(c.scanners,1);
+  assert.strictEqual(c.robynAlerted,true);
+});
+
+// All scanners, real text. Ticker and price share a line; the time comes
+// AFTER the ticker here and BEFORE it in the alarm, which is why a bare time
+// only starts a new row when the row being built already has one.
+const SCAN_REAL=[
+  '\u25b2 Opened Up, Hitting New Highs','last alert 3:58 PM','12',
+  'KMPR $29.43','3:58','\u00d712',
+  'MP $42.43','2:25','\u00d761','+14.5%',
+  'FLO $5.44','11:35','\u00d721','+16.9%',
+  'Show all 12',
+  '\u25bc Opened Down, Hitting New Lows','last alert 3:53 PM','103',
+  'CAMT $79.53','3:53','\u00d754','\u221210.2%',
+  'RETO $5.00','3:51','\u00d713',
+  'Show all 103',
+  '\u25b2 Opened Down, Now Coming Back Up','last alert 3:58 PM','43',
+  'BE $207.12','3:58','\u00d780',
+  'LSCC $188.07','3:58','\u00d743','\u22120.8%',
+  'Show all 43'
+].join('\n');
+
+t('the real multi-line All-scanners boxes are read',()=>{
+  const r=parse(SCAN_REAL);
+  assert.strictEqual(r.length,7,'read '+r.length+' of 7 rows: '
+    +r.map(x=>x.sym).join(','));
+});
+
+t('a scanner row carries price and alert count',()=>{
+  const mp=parse(SCAN_REAL).filter(x=>x.sym==='MP')[0];
+  assert.strictEqual(mp.price,42.43);
+  assert.strictEqual(mp.alerts,61);
+  assert.strictEqual(mp.movedPct,14.5);
+});
+
+t('the time line does not split a scanner row in two',()=>{
+  const r=parse(SCAN_REAL);
+  assert.ok(!r.some(x=>/^\d/.test(x.sym)),'a time became a row: '
+    +r.map(x=>x.sym).join(','));
+  assert.strictEqual(parse(SCAN_REAL).filter(x=>x.sym==='MP').length,1);
+});
+
+t('the box heading becomes the setup name',()=>{
+  const mp=parse(SCAN_REAL).filter(x=>x.sym==='MP')[0];
+  assert.strictEqual(mp.setup,'Opened Up, Hitting New Highs');
+});
+
+t('the box count under the heading is not read as a row',()=>{
+  const r=parse(SCAN_REAL);
+  assert.ok(!r.some(x=>x.sym==='103'||x.sym==='12'),'a box count became a row');
+});
+
+t('a row with no percentage takes its direction from its box',()=>{
+  const k=parse(SCAN_REAL).filter(x=>x.sym==='KMPR')[0];
+  assert.strictEqual(k.dir,'CALL');
+  assert.strictEqual(k.dirFrom,'box');
+  assert.strictEqual(k.movedPct,null,'a move was invented for a row with none');
+});
+
+t('a recovering stock is a call even though its day figure is negative',()=>{
+  // LSCC sits in "Opened Down, Now Coming Back Up" at −0.8%. The box states
+  // the move being caught; the percentage is distance travelled, on its own
+  // baseline. Reading the sign as direction would call a recovery a put.
+  const l=parse(SCAN_REAL).filter(x=>x.sym==='LSCC')[0];
+  assert.strictEqual(l.dir,'CALL','a recovery was read as a put');
+  assert.strictEqual(l.movedPct,0.8,'the magnitude was dropped');
+  assert.strictEqual(l.dirConflict,true,
+    'the disagreement between box and sign is hidden rather than surfaced');
+});
+
+t('where box and sign agree, nothing is flagged',()=>{
+  const c=parse(SCAN_REAL).filter(x=>x.sym==='CAMT')[0];
+  assert.strictEqual(c.dir,'PUT');
+  assert.strictEqual(c.dirConflict,false);
+});
+
+t('the same ticker in two boxes is kept once',()=>{
+  const r=parse('MP $42.43 2:25 \u00d761 +14.5%\nMP $42.40 2:26 \u00d762 +14.4%');
   assert.strictEqual(r.length,1);
+});
+
+t('the room\'s own prose and headings yield nothing',()=>{
+  assert.strictEqual(parse(['Good afternoon.','Buyers are in control.','',
+    '71 stocks rising and 19 falling in the last 15 minutes. Weakest: Chips \u22128.3%.',
+    'ROOM READER','Scout','20 points to Spotter',
+    'Education only. Not advice to buy or sell.'].join('\n')).length,0);
 });
 
 t('prose and blank lines yield nothing',()=>{
