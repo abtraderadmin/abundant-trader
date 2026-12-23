@@ -6796,6 +6796,9 @@ function mbgDirSign(d){
   const t=String(d||'').toUpperCase();
   if(t==='CALL'||t==='LONG'||t==='BULLISH')return 1;
   if(t==='PUT'||t==='SHORT'||t==='BEARISH')return -1;
+  // The room says "up" and "down"; the class says call and put. Both arrive.
+  if(t==='UP'||t==='RISING'||t==='HIGHER')return 1;
+  if(t==='DOWN'||t==='FALLING'||t==='LOWER')return -1;
   return 0;
 }
 
@@ -7066,13 +7069,30 @@ function mbgDayPlan(c,opts){
   const px=parseFloat(c.price!=null?c.price:o.price);
   const room=mbgRoomLeft(c.movedPct,c.normalPct);
   const r2=n=>Math.round(n*100)/100;
-  const dir=c.dir||'CALL', sgn=dir==='PUT'?-1:1;
-  const out={sym:c.sym, direction:dir, price:isFinite(px)?r2(px):null,
+  // sgn must come from the canonical direction, not a string compare against
+  // whatever the caller spelled it. 'down' is not 'PUT', so a strict compare
+  // gave every put a +1 sign and put its strike and reach target on the WRONG
+  // SIDE of the price.
+  const dir=c.dir||'CALL';
+  const dirSign0=mbgDirSign(dir);
+  const sgn=dirSign0||1;
+  // Canonical direction. Callers pass 'up'/'down' (the room's words) or
+  // 'CALL'/'PUT'; everything downstream tests for PUT, so a raw 'down' here
+  // silently labelled every put a call — in the card AND in the strike picked
+  // off the chain.
+  const dirCanon=dirSign0>0?'CALL':(dirSign0<0?'PUT':null);
+  const out={sym:c.sym, direction:dirCanon, price:isFinite(px)?r2(px):null,
+    dirUnknown:dirCanon===null,
     scanners:c.scanners||null, src:c.src,
     movedPct:c.movedPct!=null?Math.abs(c.movedPct):null,
     normalPct:c.normalPct!=null?c.normalPct:null,
     roomLeftPct:room?room.leftPct:null, dayRangeUsedPct:room?room.usedPct:null,
     blocks:[], flags:[]};
+  // A direction that could not be read is not a direction. Calling it a call
+  // by default would put a real contract on the wrong side of the trade.
+  if(dirCanon===null)
+    out.blocks.push('Direction could not be read from this row, so no side '
+      +'was chosen \u2014 check it in the room before trading it.');
   if(isFinite(px)&&room){
     const pts=px*room.leftPct/100;
     out.roomLeftPts=r2(pts);
@@ -7341,8 +7361,10 @@ function mbgRenderRoom(){
     return;
   }
 
-  const today=new Date().toISOString().slice(0,10);
-  const stale=got.day&&got.day!==today;
+  // Her local day, not UTC: toISOString reports tomorrow after 7pm Eastern
+  // and would call today's room stale.
+  const today=atLocalDay();
+  const stale=got.day&&got.day<today;
   const pos=mbgRoomSize();
   let plans=[];
   got.rows.forEach(function(o){

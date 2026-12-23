@@ -340,5 +340,52 @@ t('an empty list ranks to an empty list',()=>{
   assert.strictEqual(J('mbgDayRank(null)').length,0);
 });
 
+console.log('\u2014 which side of the price the strike sits on');
+
+// This was wrong in a shipped version: sgn came from a strict compare of the
+// RAW direction against 'PUT'. The room says "down", which is not 'PUT', so
+// every put got a +1 sign and its strike and reach target landed on the WRONG
+// SIDE of the price \u2014 a put struck ABOVE a falling stock. Both spellings of
+// each direction are asserted, and the side, not just the number.
+const PX=79.53;
+const sideOf=(d)=>plan({sym:'ZZZ',dir:d,price:PX,movedPct:3.0,normalPct:4.0,
+  scanners:2,src:'alarm'},{positionDollars:500});
+
+[['down','PUT'],['PUT','PUT'],['up','CALL'],['CALL','CALL']].forEach(function(pair){
+  t('"'+pair[0]+'" is a '+pair[1]+', and its strike sits on the right side',()=>{
+    const p=sideOf(pair[0]);
+    assert.strictEqual(p.direction,pair[1],
+      '"'+pair[0]+'" read as '+p.direction);
+    if(pair[1]==='PUT'){
+      assert.ok(p.strike<PX,'put struck at '+p.strike+' ABOVE a falling stock at '+PX);
+      assert.ok(p.reachTarget<PX,'put reach target '+p.reachTarget+' is above entry');
+    }else{
+      assert.ok(p.strike>PX,'call struck at '+p.strike+' BELOW a rising stock at '+PX);
+      assert.ok(p.reachTarget>PX,'call reach target '+p.reachTarget+' is below entry');
+    }
+  });
+});
+
+t('the two spellings of one direction give identical plans',()=>{
+  assert.strictEqual(sideOf('down').strike,sideOf('PUT').strike);
+  assert.strictEqual(sideOf('up').strike,sideOf('CALL').strike);
+});
+
+t('a direction that cannot be read is blocked, not defaulted to a call',()=>{
+  const p=sideOf('sideways');
+  assert.strictEqual(p.direction,null,'an unreadable direction became '+p.direction);
+  assert.ok(p.blocks.some(b=>/Direction could not be read/.test(b)),
+    'no block for an unreadable direction: '+JSON.stringify(p.blocks));
+});
+
+t('the room\'s own words are understood by mbgDirSign',()=>{
+  const sg=s=>w.eval('mbgDirSign('+JSON.stringify(s)+')');
+  assert.strictEqual(sg('up'),1);
+  assert.strictEqual(sg('down'),-1);
+  assert.strictEqual(sg('CALL'),1);
+  assert.strictEqual(sg('PUT'),-1);
+  assert.strictEqual(sg('sideways'),0,'an unknown word must stay 0');
+});
+
 console.log(fails?('\n'+fails+' failure(s)'):'\nmbg-options-day: all green');
 process.exit(fails?1:0);
